@@ -702,8 +702,8 @@ impl App {
     pub(crate) async fn server_about(&self) -> Result<Value, AdminFail> {
         let licensed = self.system_metadata_value(LICENSE_KEY).await?.is_some();
         Ok(json!({
-            "version": "3.3.6",
-            "versionUrl": "https://github.com/immich-app/immich/releases/tag/v3.3.6",
+            "version": "3.4.2",
+            "versionUrl": "https://github.com/immich-app/immich/releases/tag/v3.4.2",
             "licensed": licensed,
         }))
     }

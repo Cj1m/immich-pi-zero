@@ -1,7 +1,11 @@
 use std::net::IpAddr;
 use std::path::Path;
+use std::time::Duration;
 
 use axum::body::Body;
+use axum::extract::Request as AxumRequest;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use http::Request;
 use http_body_util::BodyExt;
 use image::{ImageFormat, Rgb, RgbImage};
@@ -237,6 +241,7 @@ async fn workflow_editor_matches_the_saved_plugin() {
         json!([
             {"trigger": "AssetCreate", "types": ["AssetV1"]},
             {"trigger": "AssetMetadataExtraction", "types": ["AssetV1"]},
+            {"trigger": "AssetOcrExtraction", "types": ["AssetV1"]},
             {"trigger": "AssetTagged", "types": ["AssetV1"]}
         ])
     );
@@ -1117,4 +1122,216 @@ async fn stored_wasm_runs_on_upload_and_tag() {
     );
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn ocr_extraction_trigger_runs_when_the_text_is_stored() {
+    let dir = std::env::temp_dir().join(format!(
+        "immich-workflow-ocr-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let machine_learning_url = ocr_ml_server().await;
+    let app = App::prepare(&Config {
+        machine_learning_url,
+        machine_learning_enabled: true,
+        ..config(&dir)
+    })
+    .await
+    .expect("prepare");
+    let cookie = sign_in(&app).await;
+    let plugin_dir = dir.join("pi-test");
+    write_plugin(&plugin_dir, &ocr_seen_wasm(), &ocr_manifest());
+    app.import_plugin_folder(&plugin_dir, true).await;
+
+    let (status, bytes) = call(
+        &app,
+        request(
+            "GET",
+            "/api/plugins/methods?trigger=AssetOcrExtraction",
+            Some(&cookie),
+            None,
+        ),
+    )
+    .await;
+    let methods = json_body(&bytes);
+    assert_eq!(status, 200, "{methods}");
+    assert_eq!(methods.as_array().unwrap().len(), 1, "{methods}");
+    assert_eq!(methods[0]["name"], "seen");
+
+    let (status, bytes) = call(
+        &app,
+        request(
+            "POST",
+            "/api/workflows",
+            Some(&cookie),
+            Some(r#"{"trigger":"NotATrigger","steps":[]}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&bytes));
+
+    let created = post_workflow(
+        &app,
+        &cookie,
+        r#"{"trigger":"AssetOcrExtraction","logging":true,"steps":[{"method":"pi-test#seen"}]}"#,
+    )
+    .await;
+    let workflow_id = created["id"].as_str().unwrap();
+    let (status, bytes) = call(&app, upload(&cookie, &jpeg(21), "ocr-run")).await;
+    let uploaded = json_body(&bytes);
+    assert_eq!(status, 201, "{uploaded}");
+    let asset_id = uploaded["id"].as_str().unwrap();
+    assert!(!favorite(&app, &cookie, asset_id).await);
+    assert_eq!(logs(&app, &cookie, workflow_id).await, json!([]));
+
+    app.read_missing_ocr().await;
+
+    assert!(favorite(&app, &cookie, asset_id).await);
+    assert_eq!(
+        logs(&app, &cookie, workflow_id).await[0]["result"],
+        "completed"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+async fn ocr_ml_server() -> String {
+    let router = Router::new()
+        .route("/ping", get(|| async { "pong" }))
+        .route(
+            "/predict",
+            post(|request: AxumRequest| async move {
+                let bytes = request.into_body().collect().await.unwrap().to_bytes();
+                let text = String::from_utf8_lossy(&bytes);
+                let body = if text.contains("\"ocr\"") {
+                    json!({
+                        "ocr": {
+                            "text": ["ocr-token-zebra"],
+                            "box": [1.0, 2.0, 3.0, 2.0, 3.0, 4.0, 1.0, 4.0],
+                            "boxScore": [0.9],
+                            "textScore": [0.95]
+                        }
+                    })
+                } else {
+                    json!({
+                        "clip": [1.0, 0.0],
+                        "imageHeight": 8,
+                        "imageWidth": 8
+                    })
+                };
+                Json(body)
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    let url = format!("http://127.0.0.1:{port}");
+    let client = reqwest::Client::new();
+    for _ in 0..50 {
+        if client
+            .get(format!("{url}/ping"))
+            .send()
+            .await
+            .ok()
+            .is_some_and(|response| response.status().is_success())
+        {
+            return url;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("machine learning mock did not answer ping");
+}
+
+fn ocr_manifest() -> String {
+    json!({
+        "name": "pi-test",
+        "version": "1.0.0",
+        "title": "OCR",
+        "description": "Favorites an asset whose workflow input contains the OCR token",
+        "author": "Ada",
+        "wasmPath": "plugin.wasm",
+        "methods": [{
+            "name": "seen",
+            "title": "Seen",
+            "description": "Favorite when the OCR token is present",
+            "types": ["AssetV1"]
+        }]
+    })
+    .to_string()
+}
+
+fn ocr_seen_wasm() -> Vec<u8> {
+    let needle = "ocr-token-zebra";
+    let mut matched = String::new();
+    for (index, byte) in needle.bytes().enumerate() {
+        let load = format!(
+            "(i32.xor (call $load_u8 (i64.add (local.get $off) (i64.add (local.get $i) (i64.const {index})))) (i32.const {byte}))"
+        );
+        if index == 0 {
+            matched = load;
+        } else {
+            matched = format!("(i32.or {matched} {load})");
+        }
+    }
+    let yes = store_payload(r#"{"changes":{"asset":{"isFavorite":true}}}"#);
+    let no = store_payload(r#"{"workflow":{"continue":false}}"#);
+    let last = needle.len() - 1;
+    let source = format!(
+        r#"(module
+            (import "extism:host/env" "input_offset" (func $input_offset (result i64)))
+            (import "extism:host/env" "length" (func $length (param i64) (result i64)))
+            (import "extism:host/env" "load_u8" (func $load_u8 (param i64) (result i32)))
+            (import "extism:host/env" "alloc" (func $alloc (param i64) (result i64)))
+            (import "extism:host/env" "store_u8" (func $store_u8 (param i64 i32)))
+            (import "extism:host/env" "output_set" (func $output_set (param i64 i64)))
+            (func (export "seen") (result i32)
+                (local $off i64)
+                (local $len i64)
+                (local $i i64)
+                (local $out i64)
+                (local $found i32)
+                (local.set $off (call $input_offset))
+                (local.set $len (call $length (local.get $off)))
+                (local.set $found (i32.const 0))
+                (block $done
+                    (loop $scan
+                        (if (i64.lt_u (i64.add (local.get $i) (i64.const {last})) (local.get $len))
+                            (then
+                                (if (i32.eqz {matched})
+                                    (then
+                                        (local.set $found (i32.const 1))
+                                        (br $done)
+                                    )
+                                )
+                            )
+                        )
+                        (local.set $i (i64.add (local.get $i) (i64.const 1)))
+                        (br_if $scan (i64.lt_u (local.get $i) (local.get $len)))
+                    )
+                )
+                (if (local.get $found)
+                    (then {yes})
+                    (else {no})
+                )
+                (i32.const 0)
+            )
+        )"#
+    );
+    wat::parse_str(source).expect("wat")
+}
+
+fn store_payload(payload: &str) -> String {
+    let mut stores = String::new();
+    for (index, byte) in payload.bytes().enumerate() {
+        stores.push_str(&format!(
+            "(call $store_u8 (i64.add (local.get $out) (i64.const {index})) (i32.const {byte}))\n"
+        ));
+    }
+    format!(
+        "(local.set $out (call $alloc (i64.const {len})))\n{stores}(call $output_set (local.get $out) (i64.const {len}))\n",
+        len = payload.len()
+    )
 }

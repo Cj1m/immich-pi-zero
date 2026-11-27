@@ -8,7 +8,12 @@ use crate::db::{new_id, new_update_id, now_iso, App, DbError};
 use crate::media::checksum_base64;
 use crate::plugins::{self, PluginCall};
 
-const TRIGGERS: [&str; 3] = ["AssetCreate", "AssetMetadataExtraction", "AssetTagged"];
+const TRIGGERS: [&str; 4] = [
+    "AssetCreate",
+    "AssetMetadataExtraction",
+    "AssetOcrExtraction",
+    "AssetTagged",
+];
 
 pub(crate) enum WorkflowFail {
     Db(DbError),
@@ -595,6 +600,7 @@ impl App {
             .asset_tag_documents(asset_id)
             .await
             .map_err(|error| format!("{error:?}"))?;
+        let ocr = self.workflow_ocr(asset_id).await?;
         let exif = json!({
             "make": record.make,
             "model": record.model,
@@ -645,8 +651,33 @@ impl App {
             "isEdited": record.is_edited != 0,
             "tags": tags,
             "exifInfo": exif,
+            "ocr": ocr,
         });
         Ok(WorkflowAsset { owner_id, value })
+    }
+
+    async fn workflow_ocr(&self, asset_id: &str) -> Result<Value, String> {
+        let rows: Vec<(String, f64, f64)> = sqlx::query_as(
+            "SELECT text, textScore, boxScore
+             FROM asset_ocr
+             WHERE assetId = ? AND isVisible = 1
+             ORDER BY id",
+        )
+        .bind(asset_id)
+        .fetch_all(self.pool())
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(Value::Array(
+            rows.into_iter()
+                .map(|(text, text_score, box_score)| {
+                    json!({
+                        "text": text,
+                        "textScore": text_score,
+                        "boxScore": box_score,
+                    })
+                })
+                .collect(),
+        ))
     }
 
     async fn write_log(

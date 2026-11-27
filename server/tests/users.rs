@@ -127,6 +127,19 @@ async fn admin_creates_a_later_user() {
     assert_eq!(public_config["passwordLogin"]["enabled"], true);
     assert_eq!(public_config["oauth"]["enabled"], false);
     assert_eq!(public_config["server"]["loginPageMessage"], "");
+    assert_eq!(public_config["passkey"]["enabled"], false);
+    assert!(public_config["passkey"].get("domain").is_none());
+    assert_eq!(public_config["ffmpeg"]["realtime"]["enabled"], false);
+    assert!(public_config["ffmpeg"].get("targetVideoCodec").is_none());
+    assert_eq!(public_config["map"]["enabled"], true);
+    assert_eq!(
+        public_config["map"]["lightStyle"],
+        "https://tiles.immich.cloud/v1/style/light.json"
+    );
+    assert_eq!(
+        public_config["map"]["darkStyle"],
+        "https://tiles.immich.cloud/v1/style/dark.json"
+    );
     assert!(public_config.get("job").is_none());
 
     let (status, body) = call(&app, json_request("GET", "/api/server/storage", None, None)).await;

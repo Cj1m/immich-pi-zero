@@ -233,10 +233,24 @@ impl App {
     /// The login page reads this. It is the public slice of the admin document.
     pub(crate) fn public_config_body(&self, config: &Value) -> Value {
         json!({
+            "ffmpeg": {
+                "realtime": {
+                    // The v3.4.2 player requests HLS when this is true. This server does not transcode.
+                    "enabled": false,
+                },
+            },
+            "map": {
+                "enabled": config["map"]["enabled"].as_bool().unwrap_or(false),
+                "lightStyle": config["map"]["lightStyle"].as_str().unwrap_or(""),
+                "darkStyle": config["map"]["darkStyle"].as_str().unwrap_or(""),
+            },
             "oauth": {
                 "autoLaunch": config["oauth"]["autoLaunch"].as_bool().unwrap_or(false),
                 "buttonText": config["oauth"]["buttonText"].as_str().unwrap_or("Login with OAuth"),
                 "enabled": config["oauth"]["enabled"].as_bool().unwrap_or(false),
+            },
+            "passkey": {
+                "enabled": false,
             },
             "passwordLogin": {
                 "enabled": config["passwordLogin"]["enabled"].as_bool().unwrap_or(true),

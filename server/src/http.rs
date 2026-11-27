@@ -66,8 +66,8 @@ async fn ping() -> Response {
 async fn version() -> Response {
     json_ok(json!({
         "major": 3,
-        "minor": 3,
-        "patch": 6,
+        "minor": 4,
+        "patch": 2,
         "prerelease": null,
     }))
 }

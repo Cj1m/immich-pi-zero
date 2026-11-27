@@ -2,9 +2,9 @@
 
 An unofficial server. This project is not Immich, and it is not affiliated with the Immich project or FUTO. Immich is a trademark of FUTO.
 
-A Rust server for a Raspberry Pi Zero 2 W. The official Immich mobile app and the official Immich v3.3.6 web UI sign in, back up photos and videos, and browse them here.
+A Rust server for a Raspberry Pi Zero 2 W. The official Immich mobile app and the official Immich v3.4.2 web UI sign in, back up photos and videos, and browse them here. On a Pi Zero 2 W with 946 photos and 100 videos, the process is about 30 MB resident.
 
-This is the server only. The web UI is the v3.3.6 build from [Immich](https://github.com/immich-app/immich). Face detection, OCR, and smart search run in the official v3.3.6 machine-learning container, on another computer. The Pi stores the results.
+This is the server only. The web UI is the v3.4.2 build from [Immich](https://github.com/immich-app/immich). Face detection, OCR, and smart search run in the official v3.3.6 machine-learning container, on another computer. The Pi stores the results.
 
 The database is a SQLite file in the data directory. Thumbnails stay on the Pi. Originals stay on the Pi, or, when object storage is configured, are sealed with AES-256-GCM and uploaded one at a time. Playback sends the original file. `ffmpeg` is used to grab one poster frame from a video.
 
@@ -14,7 +14,7 @@ Slopped together with Grok 4.7.
 
 - Rust 1.89 or newer, on a machine with enough memory to compile. The Pi Zero 2 W is the machine that runs the binary.
 - `ffmpeg` on the Pi's `PATH`, for video posters.
-- Node 22 and pnpm 11, only while building the web UI.
+- Node 22 and pnpm 12.15.0, only while building the web UI.
 - Docker, on the machine that runs machine learning. Leave that container off the Pi.
 
 A Pi build also needs Zig 0.17 on the build machine. The binary is an aarch64 ELF linked for glibc 2.36 or older, which Debian 13 provides.
@@ -56,7 +56,7 @@ With the four `IMMICH_S3_*` values set, the first start creates `data/keys/aes-2
 
 ## Web UI
 
-Clone Immich at the v3.3.6 tag and build the web package. From that clone:
+Clone Immich at the v3.4.2 tag and build the web package. That tag pins pnpm 12.15.0. From that clone:
 
 ```sh
 pnpm install --frozen-lockfile --filter immich-web...
@@ -168,7 +168,7 @@ Stop the server before replacing the binary. In the files below, replace `USER` 
   immich.env
   start.sh
   immich.log
-  web/            # contents of the v3.3.6 web build
+  web/            # contents of the v3.4.2 web build
   bin/ffmpeg      # optional static ffmpeg, first on PATH
   data/
 ```

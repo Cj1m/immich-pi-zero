@@ -12,7 +12,12 @@ use sha2::{Digest, Sha256};
 use crate::config::StartupError;
 use crate::db::{new_id, now_iso, App, DbError};
 
-const TRIGGERS: [&str; 3] = ["AssetCreate", "AssetMetadataExtraction", "AssetTagged"];
+const TRIGGERS: [&str; 4] = [
+    "AssetCreate",
+    "AssetMetadataExtraction",
+    "AssetOcrExtraction",
+    "AssetTagged",
+];
 
 const HOST_REFUSAL: &str = "Calling host functions is not allowed without setting methods[].hostFunctions=true in the plugin manifest";
 

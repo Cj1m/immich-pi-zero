@@ -268,7 +268,7 @@ async fn serve_socket(app: App, user_id: String, mut socket: WebSocket) {
                                 "42{}",
                                 json!([
                                     "on_server_version",
-                                    { "major": 3, "minor": 3, "patch": 6, "prerelease": null }
+                                    { "major": 3, "minor": 4, "patch": 2, "prerelease": null }
                                 ])
                             );
                             if socket.send(Message::Text(version.into())).await.is_err() {

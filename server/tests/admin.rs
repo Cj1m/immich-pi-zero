@@ -1407,7 +1407,7 @@ async fn admin_queues_maintenance_and_license() {
     .await;
     let about = json_body(&reply.body);
     assert_eq!(reply.status, 200, "{about}");
-    assert_eq!(about["version"], "3.3.6");
+    assert_eq!(about["version"], "3.4.2");
     assert_eq!(about["licensed"], false);
     let reply = call(
         &app,

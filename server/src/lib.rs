@@ -1,4 +1,4 @@
-//! Pi Immich server. Responses match Immich v3.3.6 where the official mobile app or web UI can see them.
+//! Pi Immich server. The bundled web UI is Immich v3.4.2. Responses match that UI, and the v3.3.6 mobile app, where those clients can see them.
 
 mod account;
 mod admin;
