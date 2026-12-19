@@ -1,4 +1,4 @@
-//! Pi Immich server. The bundled web UI is Immich v3.4.2. Responses match that UI, and the v3.3.6 mobile app, where those clients can see them.
+//! Pi Immich server. The bundled web UI is Immich v4.0.0. Responses match that UI, and the matching mobile app, where those clients can see them.
 //!
 //! HTTP handlers return `Result<_, axum::response::Response>`. Clippy's
 //! `result_large_err` lint would require boxing every one of those error

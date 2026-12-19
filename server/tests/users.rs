@@ -1271,8 +1271,8 @@ async fn admin_updates_deletes_and_restores_a_user() {
     assert!(connected.contains("\"sid\""), "{connected}");
     let version = next_text(&mut socket).await;
     assert!(version.contains("on_server_version"), "{version}");
-    assert!(version.contains("\"major\":3"), "{version}");
-    assert!(version.contains("\"patch\":2"), "{version}");
+    assert!(version.contains("\"major\":4"), "{version}");
+    assert!(version.contains("\"patch\":0"), "{version}");
 
     let (status, body) = call(
         &app,

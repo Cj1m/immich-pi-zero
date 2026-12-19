@@ -236,6 +236,71 @@ impl App {
         Ok(json!({ "count": count }))
     }
 
+    pub async fn bulk_untag_assets(&self, user_id: &str, body: &Value) -> Result<Value, DbError> {
+        let tag_ids = uuid_list(body.get("tagIds"))?;
+        let asset_ids = uuid_list(body.get("assetIds"))?;
+        let mut count = 0;
+        let mut touched = Vec::new();
+        for tag_id in &tag_ids {
+            if !self.owns_tag(user_id, tag_id).await? {
+                continue;
+            }
+            for asset_id in &asset_ids {
+                if !self.can_update_asset(user_id, asset_id).await? {
+                    continue;
+                }
+                let deleted = sqlx::query("DELETE FROM tag_asset WHERE assetId = ? AND tagId = ?")
+                    .bind(asset_id)
+                    .bind(tag_id)
+                    .execute(self.pool())
+                    .await?;
+                if deleted.rows_affected() == 0 {
+                    continue;
+                }
+                count += 1;
+                if !touched.iter().any(|id: &String| id == asset_id) {
+                    touched.push(asset_id.clone());
+                }
+            }
+        }
+        for asset_id in &touched {
+            self.store_asset_tags(asset_id).await?;
+            self.write_tag_sidecar(asset_id).await;
+        }
+        Ok(json!({ "count": count }))
+    }
+
+    pub async fn tags_for_assets(&self, user_id: &str, body: &Value) -> Result<Value, DbError> {
+        let asset_ids = uuid_list(body.get("assetIds"))?;
+        let mut by_tag: Vec<(String, Vec<String>)> = Vec::new();
+        for asset_id in asset_ids {
+            if self.asset_record(user_id, &asset_id).await.is_err() {
+                continue;
+            }
+            let tag_ids: Vec<String> =
+                sqlx::query_scalar("SELECT tagId FROM tag_asset WHERE assetId = ?")
+                    .bind(&asset_id)
+                    .fetch_all(self.pool())
+                    .await?;
+            for tag_id in tag_ids {
+                if !self.owns_tag(user_id, &tag_id).await? {
+                    continue;
+                }
+                if let Some((_, ids)) = by_tag.iter_mut().find(|(id, _)| id == &tag_id) {
+                    ids.push(asset_id.clone());
+                } else {
+                    by_tag.push((tag_id, vec![asset_id.clone()]));
+                }
+            }
+        }
+        Ok(Value::Array(
+            by_tag
+                .into_iter()
+                .map(|(tag_id, asset_ids)| json!({ "tagId": tag_id, "assetIds": asset_ids }))
+                .collect(),
+        ))
+    }
+
     pub async fn add_tag_assets(
         &self,
         user_id: &str,

@@ -1,6 +1,6 @@
 //! Smart search. Text with no stored vectors is an empty page. A photo with no vector is 400.
 
-use axum::extract::{Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::StatusCode;
 use axum::response::Response;
 use axum::routing::post;
@@ -9,11 +9,85 @@ use serde_json::{json, Value};
 
 use crate::db::App;
 use crate::http::{db_error, json_ok, message, require_session};
+use crate::http_shares::{library_auth, LibraryAuth, ShareQuery};
 use crate::ml::{self, smart_search_enabled};
 use crate::system_config::clip_dimensions;
 
 pub(crate) fn routes() -> Router<App> {
-    Router::new().route("/api/search/smart", post(search_smart))
+    Router::new()
+        .route("/api/search/smart", post(search_smart))
+        .route("/api/search/metadata", post(search_metadata))
+        .route("/api/search/random", post(search_random))
+}
+
+async fn search_metadata(
+    State(app): State<App>,
+    Query(query): Query<ShareQuery>,
+    request: Request,
+) -> Response {
+    let headers = request.headers().clone();
+    let auth = match library_auth(&app, &headers, &query, true).await {
+        Ok(auth) => auth,
+        Err(response) => return response,
+    };
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 1024 * 1024).await else {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    };
+    let body: Value = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => return message(StatusCode::BAD_REQUEST, "Validation failed"),
+    };
+    let (owner_id, strip) = match &auth {
+        LibraryAuth::User { user_id, .. } => (user_id.clone(), false),
+        LibraryAuth::Share(viewer) => {
+            let album_ids = body
+                .get("albumIds")
+                .and_then(Value::as_array)
+                .cloned()
+                .unwrap_or_default();
+            if album_ids.is_empty() {
+                return message(
+                    StatusCode::BAD_REQUEST,
+                    "Shared link access is only allowed in combination with an albumIds filter",
+                );
+            }
+            let allowed =
+                viewer.share.album_id.as_deref().is_some_and(|album_id| {
+                    album_ids.iter().any(|id| id.as_str() == Some(album_id))
+                });
+            if !allowed {
+                return message(StatusCode::BAD_REQUEST, "Validation failed");
+            }
+            (viewer.user_id.clone(), !viewer.share.show_metadata)
+        }
+    };
+    match app.search_metadata_for(&owner_id, &body, strip).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn search_random(State(app): State<App>, request: Request) -> Response {
+    let headers = request.headers().clone();
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 1024 * 1024).await else {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    };
+    let body: Value = if bytes.is_empty() {
+        json!({})
+    } else {
+        match serde_json::from_slice(&bytes) {
+            Ok(body) => body,
+            Err(_) => return message(StatusCode::BAD_REQUEST, "Validation failed"),
+        }
+    };
+    match app.search_random(&session.user.id, &body).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
 }
 
 async fn search_smart(State(app): State<App>, request: Request) -> Response {

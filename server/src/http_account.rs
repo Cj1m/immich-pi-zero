@@ -29,7 +29,9 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/api-keys", get(list_api_keys).post(create_api_key))
         .route(
             "/api/api-keys/{id}",
-            put(update_api_key).delete(delete_api_key),
+            put(update_api_key)
+                .patch(update_api_key)
+                .delete(delete_api_key),
         )
         .route("/api/api-keys/{id}/rotate", post(rotate_api_key))
         .route("/api/sessions", get(list_sessions).delete(delete_sessions))

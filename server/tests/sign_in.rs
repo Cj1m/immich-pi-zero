@@ -136,9 +136,10 @@ async fn password_login_reaches_the_signed_in_user() {
     let (status, body, _) =
         call(&app, json_request("GET", "/api/server/version", None, None)).await;
     assert_eq!(status, 200);
-    assert_eq!(body["major"], 3);
-    assert_eq!(body["minor"], 4);
-    assert_eq!(body["patch"], 2);
+    assert_eq!(body["major"], 4);
+    assert_eq!(body["minor"], 0);
+    assert_eq!(body["patch"], 0);
+    assert_eq!(body["featureLevel"], 4);
     assert!(body["prerelease"].is_null());
 
     let (status, body, _) = call(
@@ -167,7 +168,8 @@ async fn password_login_reaches_the_signed_in_user() {
         json_request("POST", "/api/auth/admin-sign-up", Some("{}"), None),
     )
     .await;
-    assert_eq!(status, 404, "{body}");
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(body["message"], "The server already has an admin account");
 
     let (status, body, _) = call(
         &app,
@@ -250,7 +252,7 @@ async fn password_login_reaches_the_signed_in_user() {
             .unwrap(),
     )
     .await;
-    assert_eq!(status, 401);
+    assert_eq!(status, 200);
 
     let (status, body, _) = call(
         &app,

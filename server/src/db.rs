@@ -953,6 +953,24 @@ async fn migrate(pool: &SqlitePool) -> Result<(), StartupError> {
             .map_err(StartupError::Database)?;
         transaction.commit().await.map_err(StartupError::Database)?;
     }
+    if current < 21 {
+        let mut transaction = pool.begin().await.map_err(StartupError::Database)?;
+        for statement in SCHEMA_V21.split(';') {
+            let statement = statement.trim();
+            if statement.is_empty() {
+                continue;
+            }
+            sqlx::query(statement)
+                .execute(&mut *transaction)
+                .await
+                .map_err(StartupError::Database)?;
+        }
+        sqlx::query("INSERT INTO schema_migration (version) VALUES (21)")
+            .execute(&mut *transaction)
+            .await
+            .map_err(StartupError::Database)?;
+        transaction.commit().await.map_err(StartupError::Database)?;
+    }
     Ok(())
 }
 
@@ -1608,6 +1626,19 @@ CREATE TABLE face_search (
     faceId TEXT PRIMARY KEY NOT NULL REFERENCES asset_face(id) ON DELETE CASCADE,
     embedding BLOB NOT NULL
 );
+";
+
+const SCHEMA_V21: &str = "
+ALTER TABLE album ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0;
+CREATE TABLE asset_metadata (
+    assetId TEXT NOT NULL REFERENCES asset(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    updatedAt TEXT NOT NULL,
+    updateId TEXT NOT NULL,
+    PRIMARY KEY (assetId, key)
+);
+CREATE INDEX asset_metadata_update ON asset_metadata(updateId);
 ";
 
 struct LiveSocket {

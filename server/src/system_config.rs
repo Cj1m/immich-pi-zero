@@ -264,6 +264,77 @@ impl App {
         })
     }
 
+    /// The signed-in web UI reads this slice of the admin document.
+    pub(crate) fn user_config_body(&self, config: &Value) -> Value {
+        json!({
+            "ffmpeg": {
+                "realtime": {
+                    "enabled": false,
+                    "videoCodecs": config["ffmpeg"]["realtime"]["videoCodecs"].clone(),
+                    "resolutions": config["ffmpeg"]["realtime"]["resolutions"].clone(),
+                },
+            },
+            "image": {
+                "thumbnail": { "size": config["image"]["thumbnail"]["size"].as_i64().unwrap_or(250) },
+                "preview": { "size": config["image"]["preview"]["size"].as_i64().unwrap_or(1440) },
+                "fullsize": { "enabled": false },
+            },
+            "machineLearning": {
+                "enabled": config["machineLearning"]["enabled"].as_bool().unwrap_or(false),
+                "clip": { "enabled": config["machineLearning"]["clip"]["enabled"].as_bool().unwrap_or(false) },
+                "duplicateDetection": {
+                    "enabled": config["machineLearning"]["duplicateDetection"]["enabled"].as_bool().unwrap_or(false),
+                },
+                "facialRecognition": {
+                    "enabled": config["machineLearning"]["facialRecognition"]["enabled"].as_bool().unwrap_or(false),
+                    "minFaces": config["machineLearning"]["facialRecognition"]["minFaces"].as_i64().unwrap_or(3),
+                },
+                "ocr": { "enabled": config["machineLearning"]["ocr"]["enabled"].as_bool().unwrap_or(false) },
+            },
+            "map": {
+                "enabled": config["map"]["enabled"].as_bool().unwrap_or(false),
+                "lightStyle": config["map"]["lightStyle"].as_str().unwrap_or(""),
+                "darkStyle": config["map"]["darkStyle"].as_str().unwrap_or(""),
+            },
+            "notifications": {
+                "smtp": { "enabled": false },
+                "apprise": { "enabled": false },
+            },
+            "oauth": {
+                "autoLaunch": config["oauth"]["autoLaunch"].as_bool().unwrap_or(false),
+                "buttonText": config["oauth"]["buttonText"].as_str().unwrap_or("Login with OAuth"),
+                "enabled": config["oauth"]["enabled"].as_bool().unwrap_or(false),
+                "accountManagementUrl": config["oauth"]["accountManagementUrl"].as_str().unwrap_or(""),
+            },
+            "passkey": { "enabled": false },
+            "passwordLogin": {
+                "enabled": config["passwordLogin"]["enabled"].as_bool().unwrap_or(true),
+            },
+            "reverseGeocoding": {
+                "enabled": config["reverseGeocoding"]["enabled"].as_bool().unwrap_or(false),
+            },
+            "server": {
+                "externalDomain": config["server"]["externalDomain"].as_str().unwrap_or(""),
+                "loginPageMessage": config["server"]["loginPageMessage"].as_str().unwrap_or(""),
+                "publicUsers": config["server"]["publicUsers"].as_bool().unwrap_or(true),
+            },
+            "trash": {
+                "enabled": config["trash"]["enabled"].as_bool().unwrap_or(true),
+                "days": config["trash"]["days"].as_i64().unwrap_or(30),
+            },
+            "user": {
+                "deleteDelay": config["user"]["deleteDelay"].as_i64().unwrap_or(7),
+            },
+        })
+    }
+
+    pub(crate) fn config_fields_body(&self, config: &Value) -> Value {
+        let defaults = self.config_defaults();
+        let mut fields = Vec::new();
+        flatten_fields("", config, &defaults, &mut fields);
+        Value::Array(fields)
+    }
+
     async fn stored_config(&self) -> Result<Value, DbError> {
         let value: Option<String> =
             sqlx::query_scalar("SELECT value FROM system_metadata WHERE key = ?")
@@ -820,4 +891,37 @@ fn parse_scalar(text: &str) -> Result<Value, String> {
         }
     }
     Ok(Value::String(text.to_string()))
+}
+
+fn flatten_fields(prefix: &str, value: &Value, defaults: &Value, out: &mut Vec<Value>) {
+    match value {
+        Value::Object(map) => {
+            for (key, child) in map {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                flatten_fields(&path, child, defaults, out);
+            }
+        }
+        _ => {
+            let default = pointer(defaults, prefix).cloned().unwrap_or(Value::Null);
+            out.push(json!({
+                "key": prefix,
+                "envName": format!("IMMICH_CONFIG_{}", prefix.replace('.', "_").to_uppercase()),
+                "value": value,
+                "sources": [{ "source": "default", "value": default }],
+                "isEditable": true,
+            }));
+        }
+    }
+}
+
+fn pointer<'a>(value: &'a Value, path: &str) -> Option<&'a Value> {
+    let mut current = value;
+    for part in path.split('.') {
+        current = current.get(part)?;
+    }
+    Some(current)
 }

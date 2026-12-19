@@ -6,7 +6,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{Path, Request, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{get, post};
 use axum::Router;
 use serde_json::{json, Value};
 
@@ -32,9 +32,13 @@ pub(crate) fn routes() -> Router<App> {
         .route("/api/socket.io", get(socket_io))
         .route("/api/socket.io/", get(socket_io))
         .route("/api/auth/change-password", post(change_password))
-        .route("/api/users/me/onboarding", put(set_onboarding))
+        .route(
+            "/api/users/me/onboarding",
+            get(get_onboarding).put(set_onboarding),
+        )
         .route("/api/users/{id}/profile-image", get(profile_image))
         .route("/api/public/config", get(public_config))
+        .route("/api/passkeys", get(list_passkeys))
         .route("/api/server/storage", get(storage))
         .route(
             "/api/system-metadata/admin-onboarding",
@@ -72,6 +76,75 @@ pub(crate) async fn update_preferences(State(app): State<App>, request: Request)
         Ok(body) => json_ok(body),
         Err(error) => user_error(error),
     }
+}
+
+pub(crate) async fn list_users(State(app): State<App>, headers: HeaderMap) -> Response {
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    let config = match app.admin_config().await {
+        Ok(config) => config,
+        Err(error) => return db_error(error),
+    };
+    let public_users = config["server"]["publicUsers"].as_bool().unwrap_or(true);
+    match app.search_users(false, None).await {
+        Ok(users) => {
+            let visible: Vec<Value> = users
+                .iter()
+                .filter(|user| session.user.is_admin || public_users || user.id == session.user.id)
+                .map(public_user_json)
+                .collect();
+            json_ok(Value::Array(visible))
+        }
+        Err(error) => db_error(error),
+    }
+}
+
+pub(crate) async fn public_user(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    if uuid::Uuid::parse_str(&id).is_err() {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    }
+    let config = match app.admin_config().await {
+        Ok(config) => config,
+        Err(error) => return db_error(error),
+    };
+    let public_users = config["server"]["publicUsers"].as_bool().unwrap_or(true);
+    if !(session.user.is_admin || public_users || session.user.id == id) {
+        return message(StatusCode::BAD_REQUEST, "User not found");
+    }
+    match app.read_user(&id, false).await {
+        Ok(Some(user)) => json_ok(public_user_json(&user)),
+        Ok(None) => message(StatusCode::BAD_REQUEST, "User not found"),
+        Err(error) => db_error(error),
+    }
+}
+
+fn public_user_json(user: &crate::db::UserDocument) -> Value {
+    json!({
+        "id": user.id,
+        "name": user.name,
+        "email": user.email,
+        "profileImagePath": user.profile_image_path,
+        "avatarColor": user.avatar_color,
+        "profileChangedAt": user.profile_changed_at,
+    })
+}
+
+async fn get_onboarding(State(app): State<App>, headers: HeaderMap) -> Response {
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    json_ok(json!({ "isOnboarded": session.user.is_onboarded }))
 }
 
 async fn set_onboarding(State(app): State<App>, request: Request) -> Response {
@@ -266,10 +339,7 @@ async fn serve_socket(app: App, user_id: String, mut socket: WebSocket) {
                             }
                             let version = format!(
                                 "42{}",
-                                json!([
-                                    "on_server_version",
-                                    { "major": 3, "minor": 4, "patch": 2, "prerelease": null }
-                                ])
+                                json!(["on_server_version", crate::http::server_version_json()])
                             );
                             if socket.send(Message::Text(version.into())).await.is_err() {
                                 break;
@@ -396,6 +466,13 @@ async fn profile_image(
     }
 }
 
+async fn list_passkeys(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_session(&app, &headers).await {
+        return response;
+    }
+    json_ok(json!([]))
+}
+
 async fn public_config(State(app): State<App>) -> Response {
     let config = match app.admin_config().await {
         Ok(config) => config,
@@ -440,6 +517,10 @@ async fn admin_session(
     } else {
         Err(message(StatusCode::FORBIDDEN, "Forbidden"))
     }
+}
+
+pub(crate) fn sign_up_error(error: UserFail) -> Response {
+    user_error(error)
 }
 
 fn user_error(error: UserFail) -> Response {
