@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::env;
 use std::fmt;
 use std::net::IpAddr;
@@ -29,6 +30,8 @@ pub struct Config {
     pub machine_learning_enabled: bool,
     pub config_file: Option<PathBuf>,
     pub log_level: Option<String>,
+    /// `IMMICH_CONFIG_*` overrides. Tests leave this empty unless they are checking a lock.
+    pub config_overrides: BTreeMap<String, String>,
 }
 
 impl Config {
@@ -72,6 +75,7 @@ impl Config {
             machine_learning_enabled,
             config_file: optional_env("IMMICH_CONFIG_FILE").map(PathBuf::from),
             log_level: optional_env("IMMICH_LOG_LEVEL"),
+            config_overrides: config_overrides_from_env(),
         })
     }
 
@@ -135,6 +139,23 @@ fn s3_from_env() -> Result<Option<S3Config>, StartupError> {
     }))
 }
 
+fn config_overrides_from_env() -> BTreeMap<String, String> {
+    let mut overrides = BTreeMap::new();
+    if let Some(level) = optional_env("IMMICH_LOG_LEVEL") {
+        overrides.insert("IMMICH_CONFIG_LOGGING_LEVEL".to_string(), level);
+        overrides.insert(
+            "IMMICH_CONFIG_LOGGING_ENABLED".to_string(),
+            "true".to_string(),
+        );
+    }
+    for (name, value) in env::vars() {
+        if name.starts_with("IMMICH_CONFIG_") && name != "IMMICH_CONFIG_FILE" && !value.is_empty() {
+            overrides.insert(name, value);
+        }
+    }
+    overrides
+}
+
 fn optional_env(name: &str) -> Option<String> {
     env::var(name)
         .ok()
@@ -146,6 +167,7 @@ fn optional_env(name: &str) -> Option<String> {
 pub enum StartupError {
     MissingConfig { names: Vec<&'static str> },
     Invalid { name: &'static str },
+    Config(String),
     Database(sqlx::Error),
     Io(std::io::Error),
     Hash(bcrypt::BcryptError),
@@ -156,6 +178,7 @@ impl fmt::Display for StartupError {
         match self {
             Self::MissingConfig { names } => write!(formatter, "missing {}", names.join(", ")),
             Self::Invalid { name } => write!(formatter, "invalid {name}"),
+            Self::Config(text) => write!(formatter, "{text}"),
             Self::Database(error) => write!(formatter, "database: {error}"),
             Self::Io(error) => write!(formatter, "io: {error}"),
             Self::Hash(error) => write!(formatter, "password hash: {error}"),

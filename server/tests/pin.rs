@@ -23,6 +23,7 @@ fn config(dir: &Path) -> Config {
         machine_learning_enabled: false,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
@@ -583,6 +584,52 @@ async fn pin_unlocks_the_locked_folder() {
     assert_eq!(status, 200, "{other_cleared}");
     assert_eq!(other_cleared["isElevated"], false);
     assert!(other_cleared.get("pinExpiresAt").is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn empty_password_is_rejected_on_pin_reset() {
+    let dir = std::env::temp_dir().join(format!("immich-pin-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = App::prepare(&config(&dir)).await.expect("prepare");
+    let cookie = sign_in(&app, "admin@example.com", "correct horse").await;
+    let (status, bytes) = call(
+        &app,
+        request(
+            "POST",
+            "/api/auth/pin-code",
+            Some(&cookie),
+            None,
+            Some(r#"{"pinCode":"123456"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 204, "{}", String::from_utf8_lossy(&bytes));
+    let (status, bytes) = call(
+        &app,
+        request(
+            "DELETE",
+            "/api/auth/pin-code",
+            Some(&cookie),
+            None,
+            Some(r#"{"password":""}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&bytes));
+    let (status, bytes) = call(
+        &app,
+        request(
+            "POST",
+            "/api/auth/session/unlock",
+            Some(&cookie),
+            None,
+            Some(r#"{"password":"","pinCode":"123456"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&bytes));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

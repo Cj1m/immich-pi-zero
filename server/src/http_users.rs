@@ -56,7 +56,7 @@ pub(crate) async fn update_me(State(app): State<App>, request: Request) -> Respo
         Ok(body) => body,
         Err(text) => return message(StatusCode::BAD_REQUEST, text),
     };
-    match app.set_my_password(&session.user.id, &body).await {
+    match app.update_me(&session.user.id, &body).await {
         Ok(user) => json_ok(user_json(&user)),
         Err(error) => user_error(error),
     }

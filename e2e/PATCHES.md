@@ -26,6 +26,9 @@ server reports (`python3 e2e/immich_version.py`). The upstream test files under
 - Docker Compose global setup is disabled. The harness starts this server.
 - Retries are 0 so a parity run finishes in reasonable time and each failure is
   recorded once.
+- `e2e/summarize.py` appends a stable `[n]` index when several cases share one
+  title. Upstream `it.each` rows that do not interpolate the case would
+  otherwise collapse into a single baseline id.
 
 ## `e2e/playwright.config.ts`
 

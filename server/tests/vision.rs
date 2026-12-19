@@ -26,15 +26,19 @@ fn config(dir: &Path, machine_learning_url: String, enabled: bool) -> Config {
         machine_learning_enabled: enabled,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
 async fn ml_server() -> String {
-    let vector: Vec<f64> = std::iter::once(1.0)
+    let clip_vector: Vec<f64> = std::iter::once(1.0)
+        .chain(std::iter::repeat_n(0.0, 767))
+        .collect();
+    let face_vector: Vec<f64> = std::iter::once(1.0)
         .chain(std::iter::repeat_n(0.0, 511))
         .collect();
-    let clip = serde_json::to_string(&vector).unwrap();
-    let embedding = vector.clone();
+    let clip = serde_json::to_string(&clip_vector).unwrap();
+    let embedding = face_vector;
     let router = Router::new()
         .route("/ping", get(|| async { "pong" }))
         .route(

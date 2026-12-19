@@ -8,7 +8,7 @@ use axum::body::Body;
 use http::Request;
 use http_body_util::BodyExt;
 use immich_server::{App, Config};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -26,6 +26,7 @@ fn config(dir: &Path) -> Config {
         machine_learning_enabled: true,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
@@ -409,11 +410,14 @@ async fn admin_creates_a_later_user() {
             "PUT",
             "/api/users/me",
             Some(&guest_cookie),
-            Some(r#"{"password":""}"#),
+            Some(r#"{"password":"ignored-password","name":"Guest"}"#),
         ),
     )
     .await;
-    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+    let profile = json_body(&body);
+    assert_eq!(status, 200, "{profile}");
+    assert_eq!(profile["name"], "Guest");
+    assert_eq!(profile["shouldChangePassword"], true);
     let (status, body) = call(
         &app,
         json_request("GET", "/api/users/me", Some(&guest_cookie), None),
@@ -422,14 +426,24 @@ async fn admin_creates_a_later_user() {
     let me = json_body(&body);
     assert_eq!(status, 200, "{me}");
     assert_eq!(me["shouldChangePassword"], true);
+    let (still_temp, _) = login(
+        &app,
+        "guest@example.com",
+        "temp-pass",
+        "immich-web/1.0.0",
+        "browser",
+        "Linux",
+    )
+    .await;
+    assert_eq!(still_temp["shouldChangePassword"], true);
 
     let (status, body) = call(
         &app,
         json_request(
-            "PUT",
-            "/api/users/me",
+            "POST",
+            "/api/auth/change-password",
             Some(&guest_cookie),
-            Some(r#"{"password":"abc"}"#),
+            Some(r#"{"password":"temp-pass","newPassword":"abc-defgh"}"#),
         ),
     )
     .await;
@@ -488,7 +502,7 @@ async fn admin_creates_a_later_user() {
     let (second_login, ios_cookie) = login(
         &app,
         "guest@example.com",
-        "abc",
+        "abc-defgh",
         "immich-ios/2.0.0",
         "iPhone",
         "iOS",
@@ -547,7 +561,7 @@ async fn admin_creates_a_later_user() {
             "POST",
             "/api/auth/change-password",
             Some(&ios_cookie),
-            Some(r#"{"password":"abc","newPassword":"short"}"#),
+            Some(r#"{"password":"abc-defgh","newPassword":"short"}"#),
         ),
     )
     .await;
@@ -559,7 +573,7 @@ async fn admin_creates_a_later_user() {
             "POST",
             "/api/auth/change-password",
             Some(&ios_cookie),
-            Some(r#"{"password":"abc","newPassword":"long-enough","invalidateSessions":false}"#),
+            Some(r#"{"password":"abc-defgh","newPassword":"long-enough","invalidateSessions":false}"#),
         ),
     )
     .await;
@@ -1559,4 +1573,140 @@ async fn insert_assets(app: &App, owner_id: &str) {
         .await
         .expect("asset");
     }
+}
+
+#[tokio::test]
+async fn empty_passwords_are_rejected_and_oauth_users_may_omit_one() {
+    let dir = std::env::temp_dir().join(format!("immich-empty-password-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = App::prepare(&config(&dir)).await.expect("prepare");
+    let (_, admin_cookie) = login(
+        &app,
+        "admin@example.com",
+        "correct horse",
+        "immich-web/1.0.0",
+        "browser",
+        "Linux",
+    )
+    .await;
+
+    let (status, body) = call(
+        &app,
+        json_request(
+            "POST",
+            "/api/auth/login",
+            None,
+            Some(r#"{"email":"admin@example.com","password":""}"#),
+        ),
+    )
+    .await;
+    let login_body = json_body(&body);
+    assert_eq!(status, 400, "{login_body}");
+    assert_eq!(login_body["message"], "Validation failed");
+    assert_eq!(login_body["errors"][0]["path"][0], "password");
+
+    let (status, body) = call(
+        &app,
+        json_request(
+            "POST",
+            "/api/admin/users",
+            Some(&admin_cookie),
+            Some(r#"{"email":"empty@example.com","password":"","name":"Empty"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+
+    let (status, body) = call(
+        &app,
+        json_request(
+            "POST",
+            "/api/admin/users",
+            Some(&admin_cookie),
+            Some(r#"{"email":"nopass@example.com","name":"No Pass"}"#),
+        ),
+    )
+    .await;
+    let missing = json_body(&body);
+    assert_eq!(status, 400, "{missing}");
+    assert_eq!(missing["message"], "password is required");
+
+    let guest_id = create_named(
+        &app,
+        &admin_cookie,
+        "guest@example.com",
+        "Guest",
+        "temp-pass",
+    )
+    .await;
+    let (status, body) = call(
+        &app,
+        json_request(
+            "PUT",
+            &format!("/api/admin/users/{guest_id}"),
+            Some(&admin_cookie),
+            Some(r#"{"password":""}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+    let (_, guest_cookie) = login(
+        &app,
+        "guest@example.com",
+        "temp-pass",
+        "immich-web/1.0.0",
+        "browser",
+        "Linux",
+    )
+    .await;
+    let (status, body) = call(
+        &app,
+        json_request(
+            "POST",
+            "/api/auth/change-password",
+            Some(&guest_cookie),
+            Some(r#"{"password":"","newPassword":"long-enough"}"#),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{}", String::from_utf8_lossy(&body));
+
+    let current = call(
+        &app,
+        json_request("GET", "/api/system-config", Some(&admin_cookie), None),
+    )
+    .await;
+    let mut document = json_body(&current.1);
+    document["oauth"]["enabled"] = json!(true);
+    document["oauth"]["issuerUrl"] = json!("https://issuer.example");
+    document["oauth"]["clientId"] = json!("client");
+    document["oauth"]["clientSecret"] = json!("secret");
+    document["oauth"]["allowInsecureRequests"] = json!(true);
+    let (status, body) = call(
+        &app,
+        json_request(
+            "PUT",
+            "/api/system-config",
+            Some(&admin_cookie),
+            Some(&document.to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{}", String::from_utf8_lossy(&body));
+
+    let (status, body) = call(
+        &app,
+        json_request(
+            "POST",
+            "/api/admin/users",
+            Some(&admin_cookie),
+            Some(r#"{"email":"oauth@example.com","name":"OAuth"}"#),
+        ),
+    )
+    .await;
+    let created = json_body(&body);
+    assert_eq!(status, 201, "{created}");
+    assert_eq!(created["email"], "oauth@example.com");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -272,6 +272,9 @@ async fn login_link(State(app): State<App>, request: Request) -> Response {
     let Some(password) = body.get("password").and_then(Value::as_str) else {
         return message(StatusCode::BAD_REQUEST, "Validation failed");
     };
+    if password.is_empty() {
+        return crate::http::validation_failed(vec![crate::http::empty_password_issue()]);
+    }
     let Some(stored) = viewer.share.password.as_deref() else {
         return message(
             StatusCode::BAD_REQUEST,

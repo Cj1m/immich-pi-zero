@@ -110,6 +110,13 @@ async fn unlock_session(State(app): State<App>, request: Request) -> Response {
             "This endpoint can only be used with a session token",
         );
     };
+    if body
+        .get("password")
+        .and_then(Value::as_str)
+        .is_some_and(str::is_empty)
+    {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    }
     let pin = match optional_pin(body.get("pinCode")) {
         Ok(pin) => pin,
         Err(()) => return message(StatusCode::BAD_REQUEST, "Validation failed"),
@@ -189,6 +196,7 @@ fn change_fields(body: &Value) -> Result<(Option<String>, Option<String>, String
 fn secret_fields(body: &Value) -> Result<(Option<String>, Option<String>), ()> {
     let password = match body.get("password") {
         None => None,
+        Some(Value::String(value)) if value.is_empty() => return Err(()),
         Some(Value::String(value)) => Some(value.clone()),
         Some(_) => return Err(()),
     };

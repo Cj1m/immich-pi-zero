@@ -23,6 +23,7 @@ fn config(dir: &Path) -> Config {
         machine_learning_enabled: true,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
@@ -712,6 +713,69 @@ async fn shared_link_opens_the_album_and_downloads_originals() {
     let gone_body = json_body(&gone);
     assert_eq!(gone.status, 400, "{gone_body}");
     assert_eq!(gone_body["message"], "Shared link not found");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn shared_link_login_rejects_an_empty_password() {
+    let dir = std::env::temp_dir().join(format!("immich-share-empty-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = App::prepare(&config(&dir)).await.expect("prepare");
+    let session = {
+        let reply = call(
+            &app,
+            request(
+                "POST",
+                "/api/auth/login",
+                None,
+                Some(r#"{"email":"admin@example.com","password":"correct horse"}"#),
+            ),
+        )
+        .await;
+        cookie_pair(&reply.headers, "immich_access_token=")
+    };
+    let album = call(
+        &app,
+        request(
+            "POST",
+            "/api/albums",
+            Some(&session),
+            Some(r#"{"albumName":"Locked"}"#),
+        ),
+    )
+    .await;
+    let album_body = json_body(&album);
+    assert_eq!(album.status, 201, "{album_body}");
+    let album_id = album_body["id"].as_str().unwrap();
+    let created = call(
+        &app,
+        request(
+            "POST",
+            "/api/shared-links",
+            Some(&session),
+            Some(&format!(
+                r#"{{"type":"ALBUM","albumId":"{album_id}","password":"secret"}}"#
+            )),
+        ),
+    )
+    .await;
+    let created_body = json_body(&created);
+    assert_eq!(created.status, 201, "{created_body}");
+    let key = created_body["key"].as_str().unwrap();
+    let empty = call(
+        &app,
+        request(
+            "POST",
+            &format!("/api/shared-links/login?key={key}"),
+            None,
+            Some(r#"{"password":""}"#),
+        ),
+    )
+    .await;
+    let empty_body = json_body(&empty);
+    assert_eq!(empty.status, 400, "{empty_body}");
+    assert_eq!(empty_body["message"], "Validation failed");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

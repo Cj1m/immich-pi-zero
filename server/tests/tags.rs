@@ -23,6 +23,7 @@ fn config(dir: &Path) -> Config {
         machine_learning_enabled: false,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
@@ -290,7 +291,7 @@ async fn tags_and_exif_edits_write_a_sidecar() {
     assert_eq!(asset["exifInfo"]["description"], "hello");
     assert_eq!(
         asset["exifInfo"]["dateTimeOriginal"],
-        "2024-01-01T00:00:00.000Z"
+        "2024-01-01T00:00:00+00:00"
     );
     assert_eq!(asset["exifInfo"]["timeZone"], "UTC");
     let shifted = format!(r#"{{"ids":["{asset_id}"],"dateTimeRelative":60}}"#);
@@ -314,7 +315,7 @@ async fn tags_and_exif_edits_write_a_sidecar() {
     assert_eq!(status, 200, "{shifted_asset}");
     assert_eq!(
         shifted_asset["exifInfo"]["dateTimeOriginal"],
-        "2024-01-01T01:00:00.000Z"
+        "2024-01-01T01:00:00+00:00"
     );
 
     let tag_assets = format!(r#"{{"ids":["{asset_id}"]}}"#);
@@ -367,7 +368,7 @@ async fn tags_and_exif_edits_write_a_sidecar() {
     .unwrap();
     assert!(sidecar.contains("hello"), "{sidecar}");
     assert!(sidecar.contains("Trip/Beach"), "{sidecar}");
-    assert!(sidecar.contains("2024-01-01T01:00:00.000Z"), "{sidecar}");
+    assert!(sidecar.contains("2024-01-01T01:00:00+00:00"), "{sidecar}");
 
     let renamed = r#"{"name":"Holiday"}"#.to_string();
     let (status, bytes) = call(

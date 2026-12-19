@@ -2,7 +2,6 @@
 //! A clock with no offset is stored as that clock in UTC. An offset keeps the clock as the local time
 //! and stores the absolute instant in `dateTimeOriginal`.
 
-use std::io::{BufRead, Seek};
 use std::path::Path;
 
 use chrono::{Datelike, Duration, NaiveDate, Timelike};
@@ -35,42 +34,105 @@ pub(crate) fn is_sidewards(orientation: Option<u16>) -> bool {
 }
 
 pub(crate) fn read_path(path: &Path) -> ExifMeta {
-    let Ok(file) = std::fs::File::open(path) else {
+    let Ok(bytes) = std::fs::read(path) else {
         return ExifMeta::default();
     };
-    read_reader(&mut std::io::BufReader::new(file))
+    let mut meta = read_bytes(&bytes);
+    if meta.pixel_width.is_none() || meta.pixel_height.is_none() {
+        if let Some((width, height)) = container_size(&bytes) {
+            meta.pixel_width = Some(width);
+            meta.pixel_height = Some(height);
+        }
+    }
+    meta
 }
 
-fn read_reader<R: BufRead + Seek>(reader: &mut R) -> ExifMeta {
-    let Ok(exif) = Reader::new().read_from_container(reader) else {
-        return ExifMeta::default();
+fn read_bytes(bytes: &[u8]) -> ExifMeta {
+    if let Some(meta) = read_container(bytes) {
+        return meta;
+    }
+    if bytes.starts_with(b"IIU\0") {
+        let mut rewritten = bytes.to_vec();
+        rewritten[2] = 0x2a;
+        rewritten[3] = 0x00;
+        if let Some(meta) = read_raw_tiff(&rewritten) {
+            return meta;
+        }
+    }
+    if bytes.starts_with(b"FUJIFILM") {
+        if let Some(meta) = read_raf_preview(bytes) {
+            return meta;
+        }
+    }
+    ExifMeta::default()
+}
+
+fn read_container(bytes: &[u8]) -> Option<ExifMeta> {
+    let mut reader = std::io::Cursor::new(bytes);
+    read_parsed(
+        Reader::new()
+            .continue_on_error(true)
+            .read_from_container(&mut reader),
+    )
+}
+
+fn read_raw_tiff(bytes: &[u8]) -> Option<ExifMeta> {
+    read_parsed(
+        Reader::new()
+            .continue_on_error(true)
+            .read_raw(bytes.to_vec()),
+    )
+}
+
+fn read_raf_preview(bytes: &[u8]) -> Option<ExifMeta> {
+    let mut index = 0;
+    while index + 3 < bytes.len() {
+        if bytes[index] == 0xff && bytes[index + 1] == 0xd8 && bytes[index + 2] == 0xff {
+            if let Some(meta) = read_container(&bytes[index..]) {
+                if meta.parsed {
+                    return Some(meta);
+                }
+            }
+        }
+        index += 1;
+    }
+    None
+}
+
+fn read_parsed(result: Result<exif::Exif, exif::Error>) -> Option<ExifMeta> {
+    let exif = match result {
+        Ok(exif) => exif,
+        Err(error) => error.distill_partial_result(|_| {}).ok()?,
     };
+    Some(meta_from_exif(&exif))
+}
+
+fn meta_from_exif(exif: &exif::Exif) -> ExifMeta {
     let mut meta = ExifMeta {
         parsed: true,
         description: String::new(),
         ..ExifMeta::default()
     };
-    meta.make = text(&exif, Tag::Make);
-    meta.model = text(&exif, Tag::Model);
-    meta.lens_model = text(&exif, Tag::LensModel).filter(|value| lens_name_ok(value));
-    meta.orientation = uint(&exif, Tag::Orientation).and_then(|value| u16::try_from(value).ok());
-    meta.description = text(&exif, Tag::ImageDescription).unwrap_or_default();
-    meta.f_number = rational(&exif, Tag::FNumber);
-    meta.focal_length = rational(&exif, Tag::FocalLength);
-    meta.iso = iso_value(&exif);
-    meta.exposure_time =
-        field(&exif, Tag::ExposureTime).and_then(|item| exposure_text(&item.value));
-    meta.rating = rating_value(&exif);
-    if let Some((width, height)) = pixel_size(&exif) {
+    meta.make = text(exif, Tag::Make);
+    meta.model = text(exif, Tag::Model);
+    meta.lens_model = text(exif, Tag::LensModel).filter(|value| lens_name_ok(value));
+    meta.orientation = uint(exif, Tag::Orientation).and_then(|value| u16::try_from(value).ok());
+    meta.description = text(exif, Tag::ImageDescription).unwrap_or_default();
+    meta.f_number = rational(exif, Tag::FNumber);
+    meta.focal_length = rational(exif, Tag::FocalLength);
+    meta.iso = iso_value(exif);
+    meta.exposure_time = field(exif, Tag::ExposureTime).and_then(|item| exposure_text(&item.value));
+    meta.rating = rating_value(exif);
+    if let Some((width, height)) = pixel_size(exif) {
         meta.pixel_width = Some(width);
         meta.pixel_height = Some(height);
     }
-    if let Some(times) = photo_times(&exif) {
+    if let Some(times) = photo_times(exif) {
         meta.date_time_original = Some(times.original);
         meta.local_date_time = Some(times.local);
         meta.time_zone = times.zone;
     }
-    apply_gps(&exif, &mut meta);
+    apply_gps(exif, &mut meta);
     meta
 }
 
@@ -127,13 +189,17 @@ fn times_from_parts(parsed: &DateTime) -> Option<PhotoTimes> {
         u32::from(parsed.minute),
         u32::from(parsed.second),
     )?;
-    let millis = parsed.nanosecond.unwrap_or(0) / 1_000_000;
+    let nanos = parsed.nanosecond.unwrap_or(0);
+    let millis = nanos / 1_000_000;
     let local = format_utc(&wall, millis);
     let (original, zone) = if let Some(minutes) = parsed.offset {
         let instant = wall.checked_sub_signed(Duration::minutes(i64::from(minutes)))?;
-        (format_utc(&instant, millis), Some(format_zone(minutes)))
+        (
+            format_immich_utc(&instant, nanos),
+            Some(format_zone(minutes)),
+        )
     } else {
-        (local.clone(), None)
+        (format_immich_utc(&wall, nanos), None)
     };
     Some(PhotoTimes {
         original,
@@ -196,6 +262,161 @@ fn format_utc(wall: &chrono::NaiveDateTime, millis: u32) -> String {
     )
 }
 
+fn format_immich_utc(wall: &chrono::NaiveDateTime, nanos: u32) -> String {
+    let base = format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}",
+        wall.year(),
+        wall.month(),
+        wall.day(),
+        wall.hour(),
+        wall.minute(),
+        wall.second(),
+    );
+    if nanos == 0 {
+        return format!("{base}+00:00");
+    }
+    let mut frac = format!("{nanos:09}");
+    while frac.ends_with('0') {
+        frac.pop();
+    }
+    format!("{base}.{frac}+00:00")
+}
+
+/// Immich returns `dateTimeOriginal` as UTC with a `+00:00` offset.
+pub(crate) fn format_api_datetime(value: &str) -> String {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(value) else {
+        return value.to_string();
+    };
+    let utc = parsed.naive_utc();
+    format_immich_utc(&utc, parsed.timestamp_subsec_nanos())
+}
+
+fn container_size(bytes: &[u8]) -> Option<(i64, i64)> {
+    heif_size(bytes).or_else(|| jxl_size(bytes))
+}
+
+fn heif_size(bytes: &[u8]) -> Option<(i64, i64)> {
+    if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
+        return None;
+    }
+    let mut best: Option<(i64, i64)> = None;
+    let mut index = 0;
+    while index + 16 <= bytes.len() {
+        if &bytes[index..index + 4] == b"ispe" {
+            let width = u32::from_be_bytes(bytes[index + 8..index + 12].try_into().ok()?);
+            let height = u32::from_be_bytes(bytes[index + 12..index + 16].try_into().ok()?);
+            if width > 0 && height > 0 {
+                let candidate = (i64::from(width), i64::from(height));
+                if best.is_none_or(|(best_w, best_h)| candidate.0 * candidate.1 > best_w * best_h) {
+                    best = Some(candidate);
+                }
+            }
+            index += 16;
+        } else {
+            index += 1;
+        }
+    }
+    best
+}
+
+fn jxl_size(bytes: &[u8]) -> Option<(i64, i64)> {
+    let codestream = jxl_codestream(bytes)?;
+    if codestream.len() < 3 || codestream[0] != 0xff || codestream[1] != 0x0a {
+        return None;
+    }
+    let mut bits = BitReader {
+        data: &codestream[2..],
+        bit: 0,
+    };
+    let small = bits.read(1)? == 1;
+    let height = if small {
+        (bits.read(5)? + 1) * 8
+    } else {
+        bits.u32_size()?
+    };
+    let ratio = bits.read(3)?;
+    let width = if ratio == 0 {
+        if small {
+            (bits.read(5)? + 1) * 8
+        } else {
+            bits.u32_size()?
+        }
+    } else {
+        ratio_width(height, ratio)?
+    };
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((i64::from(width), i64::from(height)))
+}
+
+fn jxl_codestream(bytes: &[u8]) -> Option<&[u8]> {
+    if bytes.starts_with(&[0xff, 0x0a]) {
+        return Some(bytes);
+    }
+    if bytes.len() < 12 || &bytes[4..8] != b"JXL " {
+        return None;
+    }
+    let mut index = 0;
+    while index + 8 <= bytes.len() {
+        let size = u32::from_be_bytes(bytes[index..index + 4].try_into().ok()?) as usize;
+        let kind = &bytes[index + 4..index + 8];
+        let header = if size == 1 { 16 } else { 8 };
+        if size < header || index + size > bytes.len() {
+            return None;
+        }
+        if kind == b"jxlc" {
+            return Some(&bytes[index + header..index + size]);
+        }
+        index += size;
+    }
+    None
+}
+
+fn ratio_width(height: u32, ratio: u32) -> Option<u32> {
+    let height = u64::from(height);
+    let width = match ratio {
+        1 => height,
+        2 => height * 12 / 10,
+        3 => height * 4 / 3,
+        4 => height * 3 / 2,
+        5 => height * 16 / 9,
+        6 => height * 5 / 4,
+        7 => height * 2,
+        _ => return None,
+    };
+    u32::try_from(width).ok()
+}
+
+struct BitReader<'a> {
+    data: &'a [u8],
+    bit: usize,
+}
+
+impl BitReader<'_> {
+    fn read(&mut self, count: u32) -> Option<u32> {
+        let mut value = 0;
+        for shift in 0..count {
+            let byte = *self.data.get(self.bit / 8)?;
+            let bit = (byte >> (self.bit % 8)) & 1;
+            value |= u32::from(bit) << shift;
+            self.bit += 1;
+        }
+        Some(value)
+    }
+
+    fn u32_size(&mut self) -> Option<u32> {
+        let selector = self.read(2)?;
+        let extra = match selector {
+            0 => self.read(9)?,
+            1 => self.read(13)?,
+            2 => self.read(18)?,
+            _ => self.read(30)?,
+        };
+        Some(extra + 1)
+    }
+}
+
 fn format_zone(minutes: i16) -> String {
     if minutes == 0 {
         return "UTC+0".to_string();
@@ -246,8 +467,8 @@ fn gps_coordinate(exif: &exif::Exif, tag: Tag, reference: Option<&str>) -> Optio
 }
 
 fn pixel_size(exif: &exif::Exif) -> Option<(i64, i64)> {
-    let width = uint(exif, Tag::ImageWidth).or_else(|| uint(exif, Tag::PixelXDimension))?;
-    let height = uint(exif, Tag::ImageLength).or_else(|| uint(exif, Tag::PixelYDimension))?;
+    let width = uint(exif, Tag::PixelXDimension).or_else(|| uint(exif, Tag::ImageWidth))?;
+    let height = uint(exif, Tag::PixelYDimension).or_else(|| uint(exif, Tag::ImageLength))?;
     if width == 0 || height == 0 {
         return None;
     }
@@ -592,7 +813,7 @@ fn write_ifd(entries: &mut [TiffEntry], at: usize) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
-    use super::{embed_exif, read_reader, ExifFixture};
+    use super::{embed_exif, ExifFixture};
 
     fn tiny_jpeg() -> Vec<u8> {
         let image = image::RgbImage::from_pixel(4, 2, image::Rgb([9, 8, 7]));
@@ -608,7 +829,7 @@ mod tests {
 
     fn read_fixture(fixture: &ExifFixture) -> super::ExifMeta {
         let bytes = embed_exif(&tiny_jpeg(), fixture);
-        read_reader(&mut std::io::Cursor::new(bytes))
+        super::read_bytes(&bytes)
     }
 
     #[test]
@@ -622,7 +843,7 @@ mod tests {
         assert_eq!(meta.make.as_deref(), Some("Canon"));
         assert_eq!(
             meta.date_time_original.as_deref(),
-            Some("2020-05-04T03:02:01.120Z")
+            Some("2020-05-04T03:02:01.12+00:00")
         );
         assert_eq!(
             meta.local_date_time.as_deref(),
@@ -645,7 +866,7 @@ mod tests {
         );
         assert_eq!(
             meta.date_time_original.as_deref(),
-            Some("2020-05-03T23:00:00.000Z")
+            Some("2020-05-03T23:00:00+00:00")
         );
         assert_eq!(meta.time_zone.as_deref(), Some("+02:00"));
     }
@@ -674,9 +895,37 @@ mod tests {
 
     #[test]
     fn a_plain_jpeg_has_no_exif() {
-        let meta = read_reader(&mut std::io::Cursor::new(tiny_jpeg()));
+        let meta = super::read_bytes(&tiny_jpeg());
         assert!(!meta.parsed);
         assert!(meta.date_time_original.is_none());
         assert!(meta.make.is_none());
+    }
+
+    #[test]
+    fn container_headers_report_still_size_without_a_decoder() {
+        assert_eq!(super::jxl_size(&[0xff, 0x0a, 0x7f, 0x00]), Some((256, 256)));
+
+        let mut avif = b"\x00\x00\x00\x1cftypavif".to_vec();
+        avif.extend_from_slice(b"ispe");
+        avif.extend_from_slice(&0u32.to_be_bytes());
+        avif.extend_from_slice(&1617u32.to_be_bytes());
+        avif.extend_from_slice(&1080u32.to_be_bytes());
+        assert_eq!(super::heif_size(&avif), Some((1617, 1080)));
+    }
+
+    #[test]
+    fn api_dates_use_immich_utc_offset() {
+        assert_eq!(
+            super::format_api_datetime("2012-08-05T11:39:59.000Z"),
+            "2012-08-05T11:39:59+00:00"
+        );
+        assert_eq!(
+            super::format_api_datetime("2016-09-22T21:10:29.060Z"),
+            "2016-09-22T21:10:29.06+00:00"
+        );
+        assert_eq!(
+            super::format_api_datetime("2019-03-21T16:04:22.348Z"),
+            "2019-03-21T16:04:22.348+00:00"
+        );
     }
 }

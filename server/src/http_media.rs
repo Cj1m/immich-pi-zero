@@ -27,6 +27,13 @@ pub fn routes() -> Router<App> {
                 .patch(bulk_update_assets)
                 .delete(delete_assets),
         )
+        .route(
+            "/api/assets/",
+            post(upload_asset)
+                .put(bulk_update_assets)
+                .patch(bulk_update_assets)
+                .delete(delete_assets),
+        )
         .route("/api/assets/bulk-upload-check", post(bulk_upload_check))
         .route("/api/assets/jobs", post(asset_jobs))
         .route(

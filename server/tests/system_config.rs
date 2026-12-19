@@ -22,6 +22,7 @@ fn config(dir: &Path, config_file: Option<&Path>) -> Config {
         machine_learning_enabled: true,
         config_file: config_file.map(Path::to_path_buf),
         log_level: Some("log".to_string()),
+        config_overrides: Default::default(),
     }
 }
 
@@ -134,7 +135,7 @@ async fn admin_config_saves_the_difference_from_the_defaults() {
     );
     assert_eq!(
         defaults_body["machineLearning"]["clip"]["modelName"],
-        "ViT-B-32__openai"
+        "ViT-B-16-SigLIP2__webli"
     );
     assert!(defaults_body["ffmpeg"]["realtime"]["enabled"].is_boolean());
     assert!(defaults_body.get("job").is_some());
@@ -271,7 +272,7 @@ async fn admin_config_saves_the_difference_from_the_defaults() {
     assert_eq!(kept_body["trash"]["days"], 12);
     assert_eq!(
         kept_body["machineLearning"]["clip"]["modelName"],
-        "ViT-B-32__openai"
+        "ViT-B-16-SigLIP2__webli"
     );
 
     let mut bad_template = kept_body.clone();
@@ -359,10 +360,33 @@ async fn admin_config_saves_the_difference_from_the_defaults() {
 }
 
 #[tokio::test]
-async fn config_file_replaces_the_saved_document() {
+async fn config_file_layers_over_the_database() {
     let dir = std::env::temp_dir().join(format!("immich-config-file-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
+    let first = App::prepare(&config(&dir, None)).await.expect("prepare");
+    let session = sign_in(&first).await;
+    let current = call(
+        &first,
+        request("GET", "/api/system-config", Some(&session), None),
+    )
+    .await;
+    let mut document = json_body(&current);
+    document["trash"]["days"] = json!(12);
+    document["server"]["loginPageMessage"] = json!("from database");
+    let saved = call(
+        &first,
+        request(
+            "PUT",
+            "/api/system-config",
+            Some(&session),
+            Some(&document.to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", json_body(&saved));
+    drop(first);
+
     let file = dir.join("immich.yaml");
     std::fs::write(&file, "trash:\n  days: 18\n").unwrap();
     let app = App::prepare(&config(&dir, Some(&file)))
@@ -378,25 +402,169 @@ async fn config_file_replaces_the_saved_document() {
     let body = json_body(&current);
     assert_eq!(current.status, 200, "{body}");
     assert_eq!(body["trash"]["days"], 18);
+    assert_eq!(body["server"]["loginPageMessage"], "from database");
 
     let features = call(&app, request("GET", "/api/server/features", None, None)).await;
     assert_eq!(json_body(&features)["configFile"], true);
 
+    let fields = call(
+        &app,
+        request("GET", "/api/admin/config/fields", Some(&session), None),
+    )
+    .await;
+    let fields_body = json_body(&fields);
+    let trash = fields_body
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|field| field["key"] == "trash.days")
+        .expect("trash.days");
+    assert_eq!(trash["isEditable"], false);
+    assert_eq!(trash["value"], 18);
+
+    let mut unlocked = body.clone();
+    unlocked["server"]["loginPageMessage"] = json!("still editable");
+    let saved = call(
+        &app,
+        request(
+            "PUT",
+            "/api/system-config",
+            Some(&session),
+            Some(&unlocked.to_string()),
+        ),
+    )
+    .await;
+    let saved_body = json_body(&saved);
+    assert_eq!(saved.status, 200, "{saved_body}");
+    assert_eq!(saved_body["trash"]["days"], 18);
+    assert_eq!(saved_body["server"]["loginPageMessage"], "still editable");
+
+    let mut locked = saved_body.clone();
+    locked["trash"]["days"] = json!(9);
     let blocked = call(
         &app,
         request(
             "PUT",
             "/api/system-config",
             Some(&session),
-            Some(&body.to_string()),
+            Some(&locked.to_string()),
         ),
     )
     .await;
     let blocked_body = json_body(&blocked);
     assert_eq!(blocked.status, 400, "{blocked_body}");
+    assert!(blocked_body["message"]
+        .as_str()
+        .unwrap()
+        .contains("trash.days"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn invalid_database_config_is_ignored_and_bad_file_stops_startup() {
+    let dir = std::env::temp_dir().join(format!("immich-config-invalid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = App::prepare(&config(&dir, None)).await.expect("prepare");
+    sqlx::query("INSERT INTO system_metadata (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        .bind("system-config")
+        .bind(r#"{"trash":{"days":"nope"},"server":{"loginPageMessage":"kept"}}"#)
+        .execute(app.pool())
+        .await
+        .unwrap();
+    drop(app);
+    let app = App::prepare(&config(&dir, None)).await.expect("prepare");
+    let session = sign_in(&app).await;
+    let current = call(
+        &app,
+        request("GET", "/api/system-config", Some(&session), None),
+    )
+    .await;
+    let body = json_body(&current);
+    assert_eq!(current.status, 200, "{body}");
+    assert_eq!(body["trash"]["days"], 30);
+    assert_eq!(body["server"]["loginPageMessage"], "kept");
+    drop(app);
+
+    let file = dir.join("bad.yaml");
+    std::fs::write(&file, "trash:\n  days: nope\n").unwrap();
+    let failed = App::prepare(&config(&dir, Some(&file))).await;
+    assert!(failed.is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn config_environment_overrides_lock_the_property() {
+    let dir = std::env::temp_dir().join(format!("immich-config-env-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut cfg = config(&dir, None);
+    cfg.config_overrides
+        .insert("IMMICH_CONFIG_TRASH_DAYS".to_string(), "7".to_string());
+    let app = App::prepare(&cfg).await.expect("prepare");
+    let session = sign_in(&app).await;
+    let current = call(
+        &app,
+        request("GET", "/api/system-config", Some(&session), None),
+    )
+    .await;
+    let body = json_body(&current);
+    assert_eq!(body["trash"]["days"], 7);
+
+    let mut changed = body.clone();
+    changed["trash"]["days"] = json!(3);
+    let blocked = call(
+        &app,
+        request(
+            "PUT",
+            "/api/system-config",
+            Some(&session),
+            Some(&changed.to_string()),
+        ),
+    )
+    .await;
+    assert_eq!(blocked.status, 400, "{}", json_body(&blocked));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn existing_instance_keeps_the_previous_clip_default() {
+    let dir = std::env::temp_dir().join(format!("immich-clip-keep-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = App::prepare(&config(&dir, None)).await.expect("prepare");
+    let session = sign_in(&app).await;
+    let defaults = call(
+        &app,
+        request("GET", "/api/system-config/defaults", Some(&session), None),
+    )
+    .await;
     assert_eq!(
-        blocked_body["message"],
-        "Cannot update configuration while IMMICH_CONFIG_FILE is in use"
+        json_body(&defaults)["machineLearning"]["clip"]["modelName"],
+        "ViT-B-16-SigLIP2__webli"
+    );
+    sqlx::query("DELETE FROM system_metadata WHERE key = ?")
+        .bind("clip-default-v4")
+        .execute(app.pool())
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM system_metadata WHERE key = ?")
+        .bind("system-config")
+        .execute(app.pool())
+        .await
+        .unwrap();
+    drop(app);
+
+    let app = App::prepare(&config(&dir, None)).await.expect("prepare");
+    let session = sign_in(&app).await;
+    let current = call(
+        &app,
+        request("GET", "/api/system-config", Some(&session), None),
+    )
+    .await;
+    assert_eq!(
+        json_body(&current)["machineLearning"]["clip"]["modelName"],
+        "ViT-B-32__openai"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

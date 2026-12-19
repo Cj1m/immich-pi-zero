@@ -264,6 +264,9 @@ async fn login(State(app): State<App>, request: Request) -> Response {
         issue["format"] = json!("email");
         return validation_failed(vec![issue]);
     }
+    if credentials.password.is_empty() {
+        return validation_failed(vec![empty_password_issue()]);
+    }
     let device = client_device(&headers);
     match app
         .login(&credentials.email, &credentials.password, &device)
@@ -639,6 +642,17 @@ pub(crate) fn message(status: StatusCode, message: impl Into<String>) -> Respons
         return validation_failed(vec![validation_issue("custom", &[], "Validation failed")]);
     }
     (status, axum::Json(json!({ "message": text }))).into_response()
+}
+
+pub(crate) fn empty_password_issue() -> Value {
+    json!({
+        "code": "too_small",
+        "path": ["password"],
+        "message": "Too small: expected string to have >=1 characters",
+        "minimum": 1,
+        "inclusive": true,
+        "origin": "string",
+    })
 }
 
 pub(crate) fn validation_issue(code: &str, path: &[&str], message: &str) -> Value {
