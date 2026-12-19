@@ -116,8 +116,11 @@ async fn upload_asset(
             }
         };
         let name = field.name().unwrap_or("").to_string();
-        let filename = field.file_name().unwrap_or("asset").to_string();
-        if name == "assetData" || name == "sidecarData" {
+        let file_name = field.file_name().map(str::to_string);
+        let filename = file_name.clone().unwrap_or_else(|| "asset".to_string());
+        // A text field named assetData is not the file. The upstream e2e helper
+        // sends assetData both as the file and as "[object Object]".
+        if (name == "assetData" || name == "sidecarData") && file_name.is_some() {
             let uploaded = match write_part(field, &tmp).await {
                 Ok(uploaded) => uploaded,
                 Err(response) => {

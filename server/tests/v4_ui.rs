@@ -506,6 +506,18 @@ async fn e2e_gaps_search_random_api_key_upload_and_album_editor() {
         .await
         .unwrap();
     assert_eq!(response.status(), 200);
+    let response = immich_server::router(app.clone())
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/api-keys/me")
+                .header("x-api-key", secret)
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
 
     let (status, signup) = call(
         &app,

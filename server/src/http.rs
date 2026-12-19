@@ -424,7 +424,7 @@ async fn api_key_session(app: &App, key: &str) -> Result<crate::db::CurrentSessi
         Err(error) => return Err(db_error(error)),
     };
     let Some(found) = found else {
-        return Err(message(StatusCode::UNAUTHORIZED, "Authentication required"));
+        return Err(message(StatusCode::UNAUTHORIZED, "Invalid API key"));
     };
     let user = match app.read_user(&found.user_id, false).await {
         Ok(Some(user)) => user,
