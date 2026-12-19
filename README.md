@@ -234,3 +234,26 @@ cargo test -p immich-server --locked --test s3_seal -- --nocapture
 ```
 
 The Pi release build is the Zig cross-compile in the Raspberry Pi section above. CI runs that build for `aarch64-unknown-linux-gnu` and checks that the newest `GLIBC_` symbol is 2.36 or older.
+
+### Upstream Immich e2e suite
+
+CI also runs the official Immich API and Playwright web tests from the same Immich version this server reports (`GET /api/server/version`, currently the bundled web UI). The pin is read from `server/src/http.rs`, so bumping that version is enough for the harness to fetch the matching suite.
+
+The job starts this server on port 2285, serves a web build of that Immich tag, and stores sealed originals in the same S3-compatible container as the S3 job. Many upstream tests still fail: missing endpoints, machine-learning features, and harness assumptions about Postgres or the official container. `e2e/baseline.json` records the tests that currently pass and the expected failures, grouped as `not-implemented`, `out-of-scope-pi`, or `harness-incompatibility`. The job fails only when a test in the passing list fails. Newly passing tests are listed so the baseline can be tightened.
+
+Local run, from the repo root, with Docker, Node 22, pnpm 12.15.0, `ffmpeg`, `sqlite3`, and Python `bcrypt`:
+
+```sh
+# Optional: sealed originals in an S3-compatible server on port 9000.
+export IMMICH_S3_ENDPOINT=http://127.0.0.1:9000
+export IMMICH_S3_BUCKET=immich-ci
+export IMMICH_S3_REGION=us-east-1
+export IMMICH_S3_ACCESS_KEY_ID=minio
+export IMMICH_S3_SECRET_ACCESS_KEY=minio12345
+export IMMICH_S3_FORCE_PATH_STYLE=true
+
+# Debug is faster to compile. CI uses the release binary.
+E2E_CARGO_PROFILE=debug bash e2e/run.sh
+```
+
+Results land in `.cache/immich-e2e/results/`: `summary.md`, Vitest and Playwright JSON, the Playwright HTML report, and server logs. Harness patches are listed in `e2e/PATCHES.md`. The upstream spec files are not edited. The suite talks to port 2285; a small proxy copies `Authorization: Bearer` onto the session cookie this server reads.

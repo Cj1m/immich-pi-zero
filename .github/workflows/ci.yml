@@ -123,3 +123,71 @@ jobs:
           if [ -n "$newest" ]; then
             printf '%s\n%s\n' "$newest" "GLIBC_2.36" | sort -V | tail -n1 | grep -qx 'GLIBC_2.36'
           fi
+
+  e2e:
+    name: Upstream Immich e2e
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 12.15.0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install ffmpeg and sqlite
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg sqlite3 python3-bcrypt unzip
+      - name: Cache pnpm store
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/share/pnpm/store
+          key: pnpm-e2e-${{ runner.os }}-${{ hashFiles('server/src/http.rs') }}
+          restore-keys: |
+            pnpm-e2e-${{ runner.os }}-
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('server/src/http.rs') }}
+          restore-keys: |
+            playwright-${{ runner.os }}-
+      - name: Start S3-compatible storage
+        run: |
+          docker run -d --name s3 \
+            -p 9000:9000 \
+            -e MINIO_ROOT_USER=minio \
+            -e MINIO_ROOT_PASSWORD=minio12345 \
+            pgsty/silo:RELEASE.2026-12-16T00-00-00Z \
+            server /data
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:9000/minio/health/live; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "S3 server did not become ready"
+          docker logs s3
+          exit 1
+      - name: Run upstream Immich e2e suite
+        env:
+          IMMICH_S3_ENDPOINT: http://127.0.0.1:9000
+          IMMICH_S3_BUCKET: immich-ci
+          IMMICH_S3_REGION: us-east-1
+          IMMICH_S3_ACCESS_KEY_ID: minio
+          IMMICH_S3_SECRET_ACCESS_KEY: minio12345
+          IMMICH_S3_FORCE_PATH_STYLE: "true"
+          E2E_CARGO_PROFILE: release
+        run: bash e2e/run.sh
+      - name: Upload e2e artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: upstream-immich-e2e
+          path: |
+            .cache/immich-e2e/results/
+          if-no-files-found: warn

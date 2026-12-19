@@ -7,3 +7,5 @@
 .env
 immich.env
 *.key
+/.cache
+/e2e/results
