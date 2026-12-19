@@ -1,6 +1,7 @@
-//! The v3.3.6 admin config document. Object-storage credentials are not keys of this document.
+//! The v4.0.0 admin config document. Object-storage credentials are not keys of this document.
 //! `email` and `realtimeTranscoding` on the feature list stay false even when this document says otherwise.
 
+use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::OnceLock;
 use std::time::Duration;
@@ -164,24 +165,63 @@ impl App {
     }
 
     pub(crate) async fn admin_config(&self) -> Result<Value, DbError> {
+        Ok(self.resolved_config().await?.0)
+    }
+
+    pub(crate) async fn resolved_config(
+        &self,
+    ) -> Result<(Value, Vec<(String, Vec<Value>, bool)>), DbError> {
         let defaults = self.config_defaults();
-        let partial = self.stored_config().await?;
-        Ok(finish_config(merge(&defaults, &partial)))
+        let stored = self.stored_config().await?;
+        let database = sanitize_layer(&defaults, &stored, true);
+        let mut merged = merge(&defaults, &database);
+        let mut sources = layer_sources(&defaults, &database, "database");
+        if let Some(file) = self.config_file_layer() {
+            merged = merge(&merged, file);
+            push_layer_sources(&mut sources, file, "file");
+        }
+        let env_layer = decode_overrides(&defaults, self.config_overrides());
+        if env_layer
+            .as_object()
+            .is_some_and(|object| !object.is_empty())
+        {
+            merged = merge(&merged, &env_layer);
+            push_layer_sources(&mut sources, &env_layer, "env");
+        }
+        Ok((finish_config(merged), sources))
     }
 
     pub(crate) async fn replace_admin_config(&self, body: &Value) -> Result<Value, ConfigError> {
-        if self.config_file_locked() {
-            return Err(ConfigError::message(
-                "Cannot update configuration while IMMICH_CONFIG_FILE is in use",
-            ));
-        }
         let defaults = self.config_defaults();
-        let current = self.admin_config().await?;
+        let (current, sources) = self.resolved_config().await?;
         let incoming = document_or_error(&defaults, body)?;
+        let locked: Vec<String> = sources
+            .iter()
+            .filter(|(_, _, editable)| !*editable)
+            .map(|(key, _, _)| key.clone())
+            .filter(|key| get_path(&incoming, key) != get_path(&current, key))
+            .collect();
+        if !locked.is_empty() {
+            return Err(ConfigError::message(format!(
+                "Cannot update properties set by the config file or an environment variable: {}",
+                locked.join(", ")
+            )));
+        }
         validate_config(self, &current, &incoming).await?;
-        let partial = diff_from_defaults(&defaults, &incoming);
+        let mut partial = diff_from_defaults(&defaults, &incoming);
+        let stored = self.stored_config().await?;
+        for (key, _, editable) in &sources {
+            if *editable {
+                continue;
+            }
+            if let Some(value) = get_path(&stored, key) {
+                set_path(&mut partial, key, value.clone());
+            } else {
+                clear_path(&mut partial, key);
+            }
+        }
         self.write_config(&partial).await?;
-        let saved = finish_config(merge(&defaults, &partial));
+        let saved = self.admin_config().await?;
         clear_clip_on_model_change(self, &current, &saved).await;
         Ok(saved)
     }
@@ -329,11 +369,12 @@ impl App {
         })
     }
 
-    pub(crate) fn config_fields_body(&self, config: &Value) -> Value {
+    pub(crate) async fn config_fields_body(&self) -> Result<Value, DbError> {
+        let (config, sources) = self.resolved_config().await?;
         let defaults = self.config_defaults();
         let mut fields = Vec::new();
-        flatten_fields("", config, &defaults, &mut fields);
-        Value::Array(fields)
+        flatten_fields("", &config, &defaults, &sources, &mut fields);
+        Ok(Value::Array(fields))
     }
 
     async fn stored_config(&self) -> Result<Value, DbError> {
@@ -362,21 +403,96 @@ impl App {
     }
 }
 
-pub(crate) async fn install_config_file(
-    pool: &SqlitePool,
-    path: &Path,
-) -> Result<(), StartupError> {
+pub(crate) fn load_config_file(path: &Path) -> Result<Value, StartupError> {
     let text = std::fs::read_to_string(path).map_err(StartupError::Io)?;
-    let partial = parse_yaml(&text).map_err(|_| StartupError::Invalid {
-        name: "IMMICH_CONFIG_FILE",
+    let parsed = parse_config_text(&text).map_err(|error| {
+        StartupError::Config(format!("Invalid config file {}: {error}", path.display()))
     })?;
-    let text = partial.to_string();
+    let defaults = base_defaults();
+    let errors = layer_errors(&defaults, &parsed);
+    if !errors.is_empty() {
+        return Err(StartupError::Config(format!(
+            "Invalid config file {}:\n{}",
+            path.display(),
+            errors.join("\n")
+        )));
+    }
+    Ok(sanitize_layer(&defaults, &parsed, false))
+}
+
+pub(crate) fn validate_config_overrides(
+    overrides: &std::collections::BTreeMap<String, String>,
+) -> Result<(), StartupError> {
+    let defaults = base_defaults();
+    let mut errors = Vec::new();
+    let known = env_paths(&defaults);
+    for (name, value) in overrides {
+        let Some(path) = known.get(name) else {
+            eprintln!("Unknown configuration environment variable: {name}");
+            continue;
+        };
+        if decode_override_value(&defaults, path, value).is_none() {
+            errors.push(format!("  {name}={value}: invalid value"));
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(StartupError::Config(format!(
+            "Invalid config environment variables:\n{}",
+            errors.join("\n")
+        )))
+    }
+}
+
+pub(crate) async fn keep_clip_model_for_existing_instances(
+    pool: &SqlitePool,
+    user_count: i64,
+) -> Result<(), StartupError> {
+    let flag: Option<String> =
+        sqlx::query_scalar("SELECT value FROM system_metadata WHERE key = ?")
+            .bind("clip-default-v4")
+            .fetch_optional(pool)
+            .await
+            .map_err(StartupError::Database)?;
+    if flag.is_some() {
+        return Ok(());
+    }
+    if user_count > 0 {
+        let stored: Option<String> =
+            sqlx::query_scalar("SELECT value FROM system_metadata WHERE key = ?")
+                .bind(METADATA_KEY)
+                .fetch_optional(pool)
+                .await
+                .map_err(StartupError::Database)?;
+        let mut partial = stored
+            .as_deref()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok())
+            .unwrap_or_else(|| json!({}));
+        if get_path(&partial, "machineLearning.clip.modelName").is_none() {
+            set_path(
+                &mut partial,
+                "machineLearning.clip.modelName",
+                json!("ViT-B-32__openai"),
+            );
+            let text = partial.to_string();
+            sqlx::query(
+                "INSERT INTO system_metadata (key, value) VALUES (?, ?)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            )
+            .bind(METADATA_KEY)
+            .bind(text)
+            .execute(pool)
+            .await
+            .map_err(StartupError::Database)?;
+        }
+    }
     sqlx::query(
         "INSERT INTO system_metadata (key, value) VALUES (?, ?)
          ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     )
-    .bind(METADATA_KEY)
-    .bind(text)
+    .bind("clip-default-v4")
+    .bind("true")
     .execute(pool)
     .await
     .map_err(StartupError::Database)?;
@@ -919,7 +1035,13 @@ fn parse_scalar(text: &str) -> Result<Value, String> {
     Ok(Value::String(text.to_string()))
 }
 
-fn flatten_fields(prefix: &str, value: &Value, defaults: &Value, out: &mut Vec<Value>) {
+fn flatten_fields(
+    prefix: &str,
+    value: &Value,
+    defaults: &Value,
+    sources: &[(String, Vec<Value>, bool)],
+    out: &mut Vec<Value>,
+) {
     match value {
         Value::Object(map) => {
             for (key, child) in map {
@@ -928,19 +1050,200 @@ fn flatten_fields(prefix: &str, value: &Value, defaults: &Value, out: &mut Vec<V
                 } else {
                     format!("{prefix}.{key}")
                 };
-                flatten_fields(&path, child, defaults, out);
+                flatten_fields(&path, child, defaults, sources, out);
             }
         }
         _ => {
             let default = pointer(defaults, prefix).cloned().unwrap_or(Value::Null);
+            let (field_sources, editable) = sources
+                .iter()
+                .find(|(key, _, _)| key == prefix)
+                .map(|(_, items, editable)| (items.clone(), *editable))
+                .unwrap_or_else(|| {
+                    (
+                        vec![json!({ "source": "default", "value": default.clone() })],
+                        true,
+                    )
+                });
             out.push(json!({
                 "key": prefix,
-                "envName": format!("IMMICH_CONFIG_{}", prefix.replace('.', "_").to_uppercase()),
+                "envName": env_name(prefix),
                 "value": value,
-                "sources": [{ "source": "default", "value": default }],
-                "isEditable": true,
+                "sources": field_sources,
+                "isEditable": editable,
             }));
         }
+    }
+}
+
+fn parse_config_text(text: &str) -> Result<Value, String> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('{') {
+        serde_json::from_str(trimmed).map_err(|error| error.to_string())
+    } else {
+        parse_yaml(text)
+    }
+}
+
+fn layer_errors(defaults: &Value, partial: &Value) -> Vec<String> {
+    let mut leaves = Vec::new();
+    collect_leaves(partial, "", &mut leaves);
+    let mut errors = Vec::new();
+    for (path, value) in leaves {
+        let Some(default_value) = get_path(defaults, &path) else {
+            continue;
+        };
+        if !same_leaf(&path, default_value, value) {
+            errors.push(format!("  {path}: invalid value"));
+        }
+    }
+    errors
+}
+
+fn sanitize_layer(defaults: &Value, partial: &Value, log_invalid: bool) -> Value {
+    let mut leaves = Vec::new();
+    collect_leaves(partial, "", &mut leaves);
+    let mut clean = json!({});
+    for (path, value) in leaves {
+        let Some(default_value) = get_path(defaults, &path) else {
+            continue;
+        };
+        if same_leaf(&path, default_value, value) {
+            set_path(&mut clean, &path, value.clone());
+        } else if log_invalid {
+            eprintln!("Ignoring invalid database config: {path}");
+        }
+    }
+    clean
+}
+
+fn layer_sources(
+    defaults: &Value,
+    database: &Value,
+    source: &str,
+) -> Vec<(String, Vec<Value>, bool)> {
+    let mut leaves = Vec::new();
+    collect_leaves(defaults, "", &mut leaves);
+    leaves
+        .into_iter()
+        .map(|(path, default_value)| {
+            let mut items = vec![json!({ "source": "default", "value": default_value })];
+            if let Some(value) = get_path(database, &path) {
+                items.push(json!({ "source": source, "value": value }));
+            }
+            (path, items, true)
+        })
+        .collect()
+}
+
+fn push_layer_sources(sources: &mut [(String, Vec<Value>, bool)], layer: &Value, source: &str) {
+    for (path, items, editable) in sources {
+        if let Some(value) = get_path(layer, path) {
+            items.push(json!({ "source": source, "value": value }));
+            *editable = false;
+        }
+    }
+}
+
+fn decode_overrides(defaults: &Value, overrides: &BTreeMap<String, String>) -> Value {
+    let known = env_paths(defaults);
+    let mut layer = json!({});
+    for (name, value) in overrides {
+        let Some(path) = known.get(name) else {
+            continue;
+        };
+        if let Some(decoded) = decode_override_value(defaults, path, value) {
+            set_path(&mut layer, path, decoded);
+        }
+    }
+    layer
+}
+
+fn decode_override_value(defaults: &Value, path: &str, value: &str) -> Option<Value> {
+    let default_value = get_path(defaults, path)?;
+    let mut candidates = vec![Value::String(value.to_string())];
+    if let Ok(parsed) = serde_json::from_str::<Value>(value) {
+        candidates.push(parsed);
+    }
+    if value.contains(',') {
+        candidates.push(Value::Array(
+            value
+                .split(',')
+                .map(|item| Value::String(item.trim().to_string()))
+                .filter(|item| item.as_str().is_some_and(|text| !text.is_empty()))
+                .collect(),
+        ));
+    }
+    for candidate in candidates {
+        let coerced = coerce_leaf(default_value, &candidate);
+        if same_leaf(path, default_value, &coerced) {
+            return Some(coerced);
+        }
+    }
+    None
+}
+
+fn coerce_leaf(default_value: &Value, incoming: &Value) -> Value {
+    match (default_value, incoming) {
+        (Value::Bool(_), Value::String(text)) if text == "true" => json!(true),
+        (Value::Bool(_), Value::String(text)) if text == "false" => json!(false),
+        (Value::Number(number), Value::String(text)) => {
+            if number.is_f64() && !number.is_i64() {
+                text.parse::<f64>()
+                    .ok()
+                    .map(|value| json!(value))
+                    .unwrap_or_else(|| incoming.clone())
+            } else {
+                text.parse::<i64>()
+                    .ok()
+                    .map(|value| json!(value))
+                    .unwrap_or_else(|| incoming.clone())
+            }
+        }
+        (Value::Array(_), Value::String(text)) => Value::Array(
+            text.split(',')
+                .map(|item| Value::String(item.trim().to_string()))
+                .filter(|item| item.as_str().is_some_and(|part| !part.is_empty()))
+                .collect(),
+        ),
+        _ => incoming.clone(),
+    }
+}
+
+fn env_paths(defaults: &Value) -> HashMap<String, String> {
+    let mut leaves = Vec::new();
+    collect_leaves(defaults, "", &mut leaves);
+    leaves
+        .into_iter()
+        .map(|(path, _)| (env_name(&path), path))
+        .collect()
+}
+
+fn env_name(path: &str) -> String {
+    let mut name = String::from("IMMICH_CONFIG_");
+    for (index, part) in path.split('.').enumerate() {
+        if index > 0 {
+            name.push('_');
+        }
+        for (offset, ch) in part.chars().enumerate() {
+            if ch.is_uppercase() && offset > 0 {
+                name.push('_');
+            }
+            name.push(ch.to_ascii_uppercase());
+        }
+    }
+    name
+}
+
+fn clear_path(node: &mut Value, path: &str) {
+    let Some((key, rest)) = path.split_once('.') else {
+        if let Value::Object(map) = node {
+            map.remove(path);
+        }
+        return;
+    };
+    if let Some(child) = node.get_mut(key) {
+        clear_path(child, rest);
     }
 }
 

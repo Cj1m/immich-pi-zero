@@ -26,12 +26,13 @@ fn config(dir: &Path, machine_learning_url: String) -> Config {
         machine_learning_enabled: true,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
 async fn ml_server() -> String {
     let vector: Vec<f64> = std::iter::once(1.0)
-        .chain(std::iter::repeat_n(0.0, 511))
+        .chain(std::iter::repeat_n(0.0, 767))
         .collect();
     let clip = serde_json::to_string(&vector).unwrap();
     let router = Router::new()
@@ -195,7 +196,7 @@ async fn smart_search_uses_the_stored_clip_vector() {
             .fetch_one(app.pool())
             .await
             .unwrap();
-    assert_eq!(bytes, 512 * 4);
+    assert_eq!(bytes, 768 * 4);
 
     let (status, body) = call(
         &app,

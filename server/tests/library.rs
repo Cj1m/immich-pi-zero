@@ -24,6 +24,7 @@ fn config(dir: &Path) -> Config {
         machine_learning_enabled: true,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 
@@ -504,4 +505,89 @@ async fn upload_syncs_and_albums_keep_the_asset_after_delete() {
 fn base64_sha1(bytes: &[u8]) -> String {
     use base64::Engine;
     base64::engine::general_purpose::STANDARD.encode(Sha1::digest(bytes))
+}
+
+#[tokio::test]
+async fn bulk_cloud_id_metadata_updates_and_syncs() {
+    let dir = std::env::temp_dir().join(format!("immich-cloud-id-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (app, cookie) = session(&dir).await;
+    let created = "2020-05-04T03:02:01.000Z";
+    let (status, body, _) = call(
+        &app,
+        upload_request(&cookie, "cloud.jpg", &jpeg(21), created),
+    )
+    .await;
+    let uploaded: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 201, "{uploaded}");
+    let id = uploaded["id"].as_str().unwrap().to_string();
+
+    let payload = serde_json::json!({
+        "items": [{
+            "assetId": id,
+            "key": "mobile-app",
+            "value": {
+                "iCloudId": "cloud-id-123",
+                "createdAt": created,
+            }
+        }]
+    });
+    let (status, body, _) = call(
+        &app,
+        Request::builder()
+            .method("PUT")
+            .uri("/api/assets/metadata")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(payload.to_string()))
+            .unwrap(),
+    )
+    .await;
+    let updated: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 200, "{updated}");
+    assert_eq!(updated[0]["assetId"], id);
+    assert_eq!(updated[0]["key"], "mobile-app");
+    assert_eq!(updated[0]["value"]["iCloudId"], "cloud-id-123");
+
+    let (status, body, _) = call(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/assets/{id}/metadata"))
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let listed: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 200, "{listed}");
+    assert_eq!(listed[0]["key"], "mobile-app");
+    assert_eq!(listed[0]["value"]["iCloudId"], "cloud-id-123");
+
+    let (status, stream, _) = call(
+        &app,
+        Request::builder()
+            .method("POST")
+            .uri("/api/sync/stream")
+            .header("cookie", &cookie)
+            .header("content-type", "application/json")
+            .body(Body::from(r#"{"types":["AssetsV2","AssetMetadataV1"]}"#))
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, 200);
+    let lines: Vec<Value> = String::from_utf8(stream)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let metadata = lines
+        .iter()
+        .find(|line| line["type"] == "AssetMetadataV1")
+        .expect("metadata sync");
+    assert_eq!(metadata["data"]["assetId"], id);
+    assert_eq!(metadata["data"]["key"], "mobile-app");
+    assert_eq!(metadata["data"]["value"]["iCloudId"], "cloud-id-123");
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -2,6 +2,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous};
 use sqlx::SqlitePool;
@@ -25,6 +26,8 @@ pub struct App {
     machine_learning_enabled: bool,
     config_file_locked: bool,
     log_level_locked: bool,
+    config_file_layer: Option<Value>,
+    config_overrides: std::collections::BTreeMap<String, String>,
     events: LiveEvents,
     /// One background seal-and-PUT at a time. The upload response does not take this lock.
     upload_gate: std::sync::Arc<tokio::sync::Mutex<()>>,
@@ -63,6 +66,14 @@ impl App {
         self.log_level_locked
     }
 
+    pub(crate) fn config_file_layer(&self) -> Option<&Value> {
+        self.config_file_layer.as_ref()
+    }
+
+    pub(crate) fn config_overrides(&self) -> &std::collections::BTreeMap<String, String> {
+        &self.config_overrides
+    }
+
     pub(crate) fn upload_gate(&self) -> &tokio::sync::Mutex<()> {
         &self.upload_gate
     }
@@ -82,6 +93,7 @@ impl App {
         let pool = connect(&database_path).await?;
         migrate(&pool).await?;
         let user_count = user_count(&pool).await?;
+        crate::system_config::keep_clip_model_for_existing_instances(&pool, user_count).await?;
         if user_count == 0 {
             let missing = config.missing_admin();
             if !missing.is_empty() {
@@ -96,9 +108,12 @@ impl App {
             .await?;
         }
         ensure_admin_onboarding(&pool).await?;
-        if let Some(path) = &config.config_file {
-            crate::system_config::install_config_file(&pool, path).await?;
-        }
+        let config_file_layer = if let Some(path) = &config.config_file {
+            Some(crate::system_config::load_config_file(path)?)
+        } else {
+            None
+        };
+        crate::system_config::validate_config_overrides(&config.config_overrides)?;
         let dummy_password_hash =
             bcrypt::hash("immich-login-dummy", 10).map_err(StartupError::Hash)?;
         let store = crate::store::Store::open(config).map_err(StartupError::Io)?;
@@ -111,7 +126,12 @@ impl App {
             machine_learning_url: config.machine_learning_url.clone(),
             machine_learning_enabled: config.machine_learning_enabled,
             config_file_locked: config.config_file.is_some(),
-            log_level_locked: config.log_level.is_some(),
+            log_level_locked: config.log_level.is_some()
+                || config
+                    .config_overrides
+                    .contains_key("IMMICH_CONFIG_LOGGING_LEVEL"),
+            config_file_layer,
+            config_overrides: config.config_overrides.clone(),
             events: LiveEvents::new(),
             upload_gate: std::sync::Arc::new(tokio::sync::Mutex::new(())),
         };

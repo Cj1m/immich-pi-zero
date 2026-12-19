@@ -1152,6 +1152,7 @@ mod tests {
             machine_learning_enabled: true,
             config_file: None,
             log_level: None,
+            config_overrides: Default::default(),
         }
     }
 

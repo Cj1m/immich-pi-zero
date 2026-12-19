@@ -92,6 +92,7 @@ impl App {
                 object.insert("name".to_string(), json!(""));
             }
         }
+        required_password(&admin)?;
         self.create_user(&admin).await
     }
 
@@ -103,7 +104,18 @@ impl App {
         if !body.is_object() {
             return Err(UserFail::BadRequest("Validation failed"));
         }
-        let password = required_password(body)?;
+        let password = create_password(body)?;
+        if password.is_none() {
+            let oauth_enabled = self
+                .admin_config()
+                .await?
+                .pointer("/oauth/enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            if !oauth_enabled {
+                return Err(UserFail::BadRequest("password is required"));
+            }
+        }
         let email = required_email(body)?;
         let Some(name) = body.get("name").and_then(|value| value.as_str()) else {
             return Err(UserFail::BadRequest("Validation failed"));
@@ -119,7 +131,12 @@ impl App {
         if taken.is_some() {
             return Err(UserFail::BadRequest("Email is not available"));
         }
-        let hash = bcrypt::hash(password, 10).map_err(|error| DbError::Store(error.to_string()))?;
+        let hash = match password {
+            Some(password) => Some(
+                bcrypt::hash(password, 10).map_err(|error| DbError::Store(error.to_string()))?,
+            ),
+            None => None,
+        };
         let id = new_id();
         let now = now_iso();
         let update_id = new_update_id();
@@ -386,22 +403,14 @@ impl App {
         Ok(())
     }
 
-    pub(crate) async fn set_my_password(
+    /// Profile fields only. Password changes go through `POST /api/auth/change-password`.
+    pub(crate) async fn update_me(
         &self,
         user_id: &str,
         body: &Value,
     ) -> Result<crate::db::UserDocument, UserFail> {
         if !body.is_object() {
             return Err(UserFail::BadRequest("Validation failed"));
-        }
-        if let Some(password) = body.get("password") {
-            match password {
-                Value::String(password) if !password.is_empty() => {
-                    self.store_password(user_id, password).await?;
-                }
-                Value::String(_) | Value::Null => {}
-                _ => return Err(UserFail::BadRequest("Validation failed")),
-            }
         }
         let email = update_email(body)?;
         if let Some(email) = &email {
@@ -456,6 +465,9 @@ impl App {
         let Some(current) = body.get("password").and_then(|value| value.as_str()) else {
             return Err(UserFail::BadRequest("Validation failed"));
         };
+        if current.is_empty() {
+            return Err(UserFail::BadRequest("Validation failed"));
+        }
         let Some(new_password) = body.get("newPassword").and_then(|value| value.as_str()) else {
             return Err(UserFail::BadRequest("Validation failed"));
         };
@@ -943,12 +955,19 @@ fn preference_partial(defaults: &Value, current: &Value) -> Value {
 }
 
 fn required_password(body: &Value) -> Result<&str, UserFail> {
+    match create_password(body)? {
+        Some(password) => Ok(password),
+        None => Err(UserFail::BadRequest("password is required")),
+    }
+}
+
+fn create_password(body: &Value) -> Result<Option<&str>, UserFail> {
     match body.get("password") {
-        None | Some(Value::Null) => Err(UserFail::BadRequest("password is required")),
+        None | Some(Value::Null) => Ok(None),
         Some(Value::String(password)) if password.is_empty() => {
-            Err(UserFail::BadRequest("password is required"))
+            Err(UserFail::BadRequest("Validation failed"))
         }
-        Some(Value::String(password)) => Ok(password),
+        Some(Value::String(password)) => Ok(Some(password)),
         Some(_) => Err(UserFail::BadRequest("Validation failed")),
     }
 }
@@ -1067,7 +1086,7 @@ fn update_password(body: &Value) -> Result<Option<Option<String>>, UserFail> {
     match body.get("password") {
         None => Ok(None),
         Some(Value::String(password)) if password.is_empty() => {
-            Err(UserFail::BadRequest("password should not be empty"))
+            Err(UserFail::BadRequest("Validation failed"))
         }
         Some(Value::String(password)) => {
             let hash =

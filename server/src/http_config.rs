@@ -70,8 +70,8 @@ async fn get_config_fields(State(app): State<App>, headers: HeaderMap) -> Respon
     if let Err(response) = require_admin(&app, &headers).await {
         return response;
     }
-    match app.admin_config().await {
-        Ok(config) => json_ok(app.config_fields_body(&config)),
+    match app.config_fields_body().await {
+        Ok(body) => json_ok(body),
         Err(error) => db_error(error),
     }
 }

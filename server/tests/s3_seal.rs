@@ -63,6 +63,7 @@ fn config(dir: &Path, s3: S3Config) -> Config {
         machine_learning_enabled: false,
         config_file: None,
         log_level: None,
+        config_overrides: Default::default(),
     }
 }
 

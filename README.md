@@ -4,7 +4,7 @@ An unofficial server. This project is not Immich, and it is not affiliated with 
 
 A Rust server for a Raspberry Pi Zero 2 W. The official Immich mobile app and the official Immich v4.0.0 web UI sign in, back up photos and videos, and browse them here. On a Pi Zero 2 W with 946 photos and 100 videos, the process is about 30 MB resident.
 
-This is the server only. The web UI is the v4.0.0 build from [Immich](https://github.com/immich-app/immich). Face detection, OCR, and smart search run in the official v3.3.6 machine-learning container, on another computer. The Pi stores the results.
+This is the server only. The web UI is the v4.0.0 build from [Immich](https://github.com/immich-app/immich). Face detection, OCR, and smart search run in the official machine-learning container, on another computer. The Pi stores the results. A new install defaults CLIP to `ViT-B-16-SigLIP2__webli`. An existing database keeps `ViT-B-32__openai` so stored vectors stay valid. The larger model uses 768-d vectors instead of 512-d; that cost is on the machine-learning host and in SQLite, not in a model on the Pi.
 
 The database is a SQLite file in the data directory. Thumbnails stay on the Pi. Originals stay on the Pi, or, when object storage is configured, are sealed with AES-256-GCM and uploaded one at a time. Playback sends the original file. `ffmpeg` is used to grab one poster frame from a video.
 
@@ -52,6 +52,8 @@ Replace `USER` and the addresses. `IMMICH_HOST` defaults to `0.0.0.0`, `IMMICH_P
 
 The admin variables are read only when the database has no user. Changing them later does not reset the password.
 
+`IMMICH_CONFIG_FILE` layers a YAML or JSON document over settings saved in the database. Properties set in that file, or by an `IMMICH_CONFIG_*` environment variable, stay locked in the admin UI. A bad database value is ignored at startup. A bad file or environment value stops startup. `IMMICH_MACHINE_LEARNING_URL` and `IMMICH_MACHINE_LEARNING_ENABLED` still set the defaults; a saved machine-learning URL continues to override them.
+
 With the four `IMMICH_S3_*` values set, the first start creates `data/keys/aes-256.key`. Copy that file somewhere safe. It is the only key that can open sealed originals. A later install must keep the same file. Thumbnails are never sealed.
 
 ## Web UI
@@ -77,14 +79,14 @@ docker run -d \
   -p 3003:3003 \
   -v "$HOME/immich-ml/cache:/cache" \
   -e MACHINE_LEARNING_MODEL_TTL=0 \
-  -e MACHINE_LEARNING_PRELOAD__CLIP__VISUAL=ViT-B-32__openai \
-  -e MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL=ViT-B-32__openai \
+  -e MACHINE_LEARNING_PRELOAD__CLIP__VISUAL=ViT-B-16-SigLIP2__webli \
+  -e MACHINE_LEARNING_PRELOAD__CLIP__TEXTUAL=ViT-B-16-SigLIP2__webli \
   -e MACHINE_LEARNING_PRELOAD__FACIAL_RECOGNITION__DETECTION=buffalo_l \
   -e MACHINE_LEARNING_PRELOAD__FACIAL_RECOGNITION__RECOGNITION=buffalo_l \
   -e MACHINE_LEARNING_PRELOAD__OCR__DETECTION=PP-OCRv5_mobile \
   -e MACHINE_LEARNING_PRELOAD__OCR__RECOGNITION=PP-OCRv5_mobile \
   -e MACHINE_LEARNING_PRELOAD__OCR__MAX_RESOLUTION=736 \
-  ghcr.io/immich-app/immich-machine-learning:v3.3.6
+  ghcr.io/immich-app/immich-machine-learning:v4.0.0
 ```
 
 The image already sets the model cache to `/cache`. The first start downloads the models. `GET http://127.0.0.1:3003/ping` returns `pong` after they have loaded.

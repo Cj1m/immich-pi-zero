@@ -66,7 +66,7 @@
     "enabled": true,
     "urls": ["http://immich-machine-learning:3003"],
     "availabilityChecks": { "enabled": true, "timeout": 2000, "interval": 30000 },
-    "clip": { "enabled": true, "modelName": "ViT-B-32__openai" },
+    "clip": { "enabled": true, "modelName": "ViT-B-16-SigLIP2__webli" },
     "duplicateDetection": { "enabled": true, "maxDistance": 0.01 },
     "facialRecognition": {
       "enabled": true,
