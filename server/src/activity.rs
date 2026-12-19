@@ -140,7 +140,7 @@ impl App {
         };
         let comment = match body.get("comment") {
             None => None,
-            Some(Value::String(text)) => Some(text.clone()),
+            Some(Value::String(text)) => Some(text.trim().to_string()),
             Some(_) => {
                 return Err(ActivityError::Status(
                     StatusCode::BAD_REQUEST,

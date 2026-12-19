@@ -30,6 +30,10 @@ pub fn routes() -> Router<App> {
         .route("/api/assets/bulk-upload-check", post(bulk_upload_check))
         .route("/api/assets/jobs", post(asset_jobs))
         .route(
+            "/api/assets/metadata",
+            put(bulk_asset_metadata).delete(bulk_delete_asset_metadata),
+        )
+        .route(
             "/api/assets/{id}",
             get(get_asset).put(update_asset).patch(update_asset),
         )
@@ -45,6 +49,7 @@ pub fn routes() -> Router<App> {
             "/api/sync/ack",
             get(sync_acks).post(sync_ack).delete(sync_ack_delete),
         )
+        .route("/api/albums/statistics", get(album_statistics))
         .route("/api/albums", get(list_albums).post(create_album))
         .route(
             "/api/albums/{id}",
@@ -63,6 +68,14 @@ pub fn routes() -> Router<App> {
         .route("/api/trash/restore/assets", post(restore_assets))
         .route("/api/trash/restore", post(restore_trash))
         .route("/api/stacks", post(create_stack))
+        .route(
+            "/api/stacks/{id}",
+            get(get_stack).put(update_stack).patch(update_stack),
+        )
+        .route(
+            "/api/assets/{id}/metadata",
+            get(get_asset_metadata).put(put_asset_metadata),
+        )
 }
 
 async fn upload_asset(
@@ -103,8 +116,11 @@ async fn upload_asset(
             }
         };
         let name = field.name().unwrap_or("").to_string();
-        let filename = field.file_name().unwrap_or("asset").to_string();
-        if name == "assetData" || name == "sidecarData" {
+        let file_name = field.file_name().map(str::to_string);
+        let filename = file_name.clone().unwrap_or_else(|| "asset".to_string());
+        // A text field named assetData is not the file. The upstream e2e helper
+        // sends assetData both as the file and as "[object Object]".
+        if (name == "assetData" || name == "sidecarData") && file_name.is_some() {
             let uploaded = match write_part(field, &tmp).await {
                 Ok(uploaded) => uploaded,
                 Err(response) => {
@@ -207,11 +223,17 @@ async fn upload_asset(
         }
     }
     match result {
-        Ok(IngestResult::Created(id)) => (
-            StatusCode::CREATED,
-            axum::Json(json!({ "status": "created", "id": id })),
-        )
-            .into_response(),
+        Ok(IngestResult::Created(id)) => {
+            if let Ok(asset) = app.asset_json(&owner_id, &id).await {
+                let packet = format!("42{}", json!(["on_upload_success", asset]));
+                app.send_user_event(&owner_id, &packet);
+            }
+            (
+                StatusCode::CREATED,
+                axum::Json(json!({ "status": "created", "id": id })),
+            )
+                .into_response()
+        }
         Ok(IngestResult::Duplicate(id)) => json_ok(json!({ "status": "duplicate", "id": id })),
         Err(error) => db_error(error),
     }
@@ -884,6 +906,124 @@ async fn restore_assets(State(app): State<App>, request: Request) -> Response {
         Ok(count) => json_ok(json!({ "count": count })),
         Err(error) => db_error(error),
     }
+}
+
+async fn album_statistics(State(app): State<App>, headers: HeaderMap) -> Response {
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    match app.album_statistics(&session.user.id).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn get_stack(State(app): State<App>, Path(id): Path<String>, headers: HeaderMap) -> Response {
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    match app.stack_json(&session.user.id, &id).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn update_stack(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let (session, body) = match json_body(&app, request).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match app.update_stack(&session.user.id, &id, &body).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn get_asset_metadata(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+) -> Response {
+    let session = match require_session(&app, &headers).await {
+        Ok(session) => session,
+        Err(response) => return response,
+    };
+    match app.list_asset_metadata(&session.user.id, &id).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn put_asset_metadata(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
+    let (session, body) = match json_body(&app, request).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match app
+        .upsert_asset_metadata(&session.user.id, &id, &body)
+        .await
+    {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn bulk_asset_metadata(State(app): State<App>, request: Request) -> Response {
+    let (session, body) = match json_body(&app, request).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match app
+        .bulk_upsert_asset_metadata(&session.user.id, &body)
+        .await
+    {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn bulk_delete_asset_metadata(State(app): State<App>, request: Request) -> Response {
+    let (session, body) = match json_body(&app, request).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    let Some(items) = body.get("items").and_then(Value::as_array) else {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    };
+    for item in items {
+        let (Some(asset_id), Some(key)) = (
+            item.get("assetId").and_then(Value::as_str),
+            item.get("key").and_then(Value::as_str),
+        ) else {
+            return message(StatusCode::BAD_REQUEST, "Validation failed");
+        };
+        if app.asset_record(&session.user.id, asset_id).await.is_err() {
+            continue;
+        }
+        if let Err(error) = sqlx_delete_metadata(&app, asset_id, key).await {
+            return db_error(error);
+        }
+    }
+    StatusCode::NO_CONTENT.into_response()
+}
+
+async fn sqlx_delete_metadata(app: &App, asset_id: &str, key: &str) -> Result<(), DbError> {
+    sqlx::query("DELETE FROM asset_metadata WHERE assetId = ? AND key = ?")
+        .bind(asset_id)
+        .bind(key)
+        .execute(app.pool())
+        .await?;
+    Ok(())
 }
 
 async fn create_stack(State(app): State<App>, request: Request) -> Response {

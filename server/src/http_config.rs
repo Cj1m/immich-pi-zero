@@ -8,7 +8,7 @@ use axum::Router;
 use serde_json::Value;
 
 use crate::db::App;
-use crate::http::{db_error, json_ok, message, require_session};
+use crate::http::{db_error, json_ok, message, require_session, validation_failed};
 use crate::system_config::{storage_template_options, ConfigError};
 
 pub(crate) fn routes() -> Router<App> {
@@ -20,8 +20,31 @@ pub(crate) fn routes() -> Router<App> {
         )
         .route("/api/system-config", get(get_config).put(put_config))
         .route("/api/admin/config/defaults", get(get_defaults))
-        .route("/api/admin/config", get(get_config).put(put_config))
+        .route(
+            "/api/admin/config",
+            get(get_config).put(put_config).patch(put_config),
+        )
+        .route("/api/admin/config/fields", get(get_config_fields))
         .route("/api/admin/notifications/test-email", post(test_email))
+        .route("/api/config", get(get_user_config))
+        .route("/api/config/defaults", get(get_user_config_defaults))
+}
+
+async fn get_user_config(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_session(&app, &headers).await {
+        return response;
+    }
+    match app.admin_config().await {
+        Ok(config) => json_ok(app.user_config_body(&config)),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn get_user_config_defaults(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_session(&app, &headers).await {
+        return response;
+    }
+    json_ok(app.user_config_body(&app.config_defaults()))
 }
 
 async fn require_admin(app: &App, headers: &HeaderMap) -> Result<(), Response> {
@@ -39,6 +62,16 @@ async fn get_config(State(app): State<App>, headers: HeaderMap) -> Response {
     }
     match app.admin_config().await {
         Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn get_config_fields(State(app): State<App>, headers: HeaderMap) -> Response {
+    if let Err(response) = require_admin(&app, &headers).await {
+        return response;
+    }
+    match app.admin_config().await {
+        Ok(config) => json_ok(app.config_fields_body(&config)),
         Err(error) => db_error(error),
     }
 }
@@ -73,6 +106,7 @@ async fn put_config(State(app): State<App>, request: Request) -> Response {
         Ok(body) => json_ok(body),
         Err(ConfigError::Db(error)) => db_error(error),
         Err(ConfigError::Message(text)) => message(StatusCode::BAD_REQUEST, text),
+        Err(ConfigError::Validation(errors)) => validation_failed(errors),
     }
 }
 

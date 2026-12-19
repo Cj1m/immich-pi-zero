@@ -70,6 +70,31 @@ struct SessionRow {
 }
 
 impl App {
+    pub(crate) async fn admin_sign_up(
+        &self,
+        body: &Value,
+    ) -> Result<crate::db::UserDocument, UserFail> {
+        let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM user WHERE deletedAt IS NULL")
+            .fetch_one(self.pool())
+            .await?;
+        if count > 0 {
+            return Err(UserFail::BadRequest(
+                "The server already has an admin account",
+            ));
+        }
+        let mut admin = body.clone();
+        if let Some(object) = admin.as_object_mut() {
+            object.insert("isAdmin".to_string(), json!(true));
+            object
+                .entry("shouldChangePassword".to_string())
+                .or_insert(json!(false));
+            if !object.contains_key("name") {
+                object.insert("name".to_string(), json!(""));
+            }
+        }
+        self.create_user(&admin).await
+    }
+
     /// `notify` is accepted and ignored. No welcome message is sent.
     pub(crate) async fn create_user(
         &self,
@@ -369,7 +394,6 @@ impl App {
         if !body.is_object() {
             return Err(UserFail::BadRequest("Validation failed"));
         }
-        // Name and email on this call wait with the rest of the user update screen.
         if let Some(password) = body.get("password") {
             match password {
                 Value::String(password) if !password.is_empty() => {
@@ -378,6 +402,42 @@ impl App {
                 Value::String(_) | Value::Null => {}
                 _ => return Err(UserFail::BadRequest("Validation failed")),
             }
+        }
+        let email = update_email(body)?;
+        if let Some(email) = &email {
+            let taken: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM user WHERE email = ? AND deletedAt IS NULL AND id != ?",
+            )
+            .bind(email)
+            .bind(user_id)
+            .fetch_optional(self.pool())
+            .await?;
+            if taken.is_some() {
+                return Err(UserFail::BadRequest("Email is not available"));
+            }
+        }
+        let name = update_name(body)?;
+        let avatar = update_avatar(body)?;
+        if email.is_some() || name.is_some() || avatar.is_some() {
+            let current = self
+                .read_user(user_id, true)
+                .await?
+                .ok_or(UserFail::BadRequest("User not found"))?;
+            sqlx::query(
+                "UPDATE user SET email = ?, name = ?, avatarColor = ?, updatedAt = ?, updateId = ?
+                 WHERE id = ? AND deletedAt IS NULL",
+            )
+            .bind(email.as_deref().unwrap_or(&current.email))
+            .bind(name.as_deref().unwrap_or(&current.name))
+            .bind(match &avatar {
+                Some(value) => value.as_deref(),
+                None => Some(current.avatar_color.as_str()),
+            })
+            .bind(now_iso())
+            .bind(new_update_id())
+            .bind(user_id)
+            .execute(self.pool())
+            .await?;
         }
         self.read_user(user_id, true)
             .await?
@@ -1006,7 +1066,9 @@ fn update_avatar(body: &Value) -> Result<Option<Option<String>>, UserFail> {
 fn update_password(body: &Value) -> Result<Option<Option<String>>, UserFail> {
     match body.get("password") {
         None => Ok(None),
-        Some(Value::String(password)) if password.is_empty() => Ok(Some(Some(String::new()))),
+        Some(Value::String(password)) if password.is_empty() => {
+            Err(UserFail::BadRequest("password should not be empty"))
+        }
         Some(Value::String(password)) => {
             let hash =
                 bcrypt::hash(password, 10).map_err(|error| DbError::Store(error.to_string()))?;

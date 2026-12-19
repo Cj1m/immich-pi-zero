@@ -966,6 +966,376 @@ impl App {
         }))
     }
 
+    pub async fn stack_json(&self, owner_id: &str, stack_id: &str) -> Result<Value, DbError> {
+        let primary: Option<String> =
+            sqlx::query_scalar("SELECT primaryAssetId FROM stack WHERE id = ? AND ownerId = ?")
+                .bind(stack_id)
+                .bind(owner_id)
+                .fetch_optional(self.pool())
+                .await?;
+        let Some(primary) = primary else {
+            return Err(DbError::NotFound);
+        };
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM asset WHERE stackId = ? AND ownerId = ? ORDER BY id",
+        )
+        .bind(stack_id)
+        .bind(owner_id)
+        .fetch_all(self.pool())
+        .await?;
+        let mut assets = Vec::new();
+        for id in ids {
+            assets.push(self.asset_json(owner_id, &id).await?);
+        }
+        Ok(json!({
+            "id": stack_id,
+            "primaryAssetId": primary,
+            "assets": assets,
+        }))
+    }
+
+    pub async fn update_stack(
+        &self,
+        owner_id: &str,
+        stack_id: &str,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        let current = self.stack_json(owner_id, stack_id).await?;
+        if let Some(primary) = body.get("primaryAssetId").and_then(Value::as_str) {
+            let belongs: Option<String> = sqlx::query_scalar(
+                "SELECT id FROM asset WHERE id = ? AND stackId = ? AND ownerId = ?",
+            )
+            .bind(primary)
+            .bind(stack_id)
+            .bind(owner_id)
+            .fetch_optional(self.pool())
+            .await?;
+            if belongs.is_none() {
+                return Err(DbError::Validation);
+            }
+            sqlx::query(
+                "UPDATE stack SET primaryAssetId = ?, updatedAt = ?, updateId = ? WHERE id = ?",
+            )
+            .bind(primary)
+            .bind(now_iso())
+            .bind(new_update_id())
+            .bind(stack_id)
+            .execute(self.pool())
+            .await?;
+        }
+        let _ = current;
+        self.stack_json(owner_id, stack_id).await
+    }
+
+    pub async fn search_metadata(&self, owner_id: &str, body: &Value) -> Result<Value, DbError> {
+        self.search_metadata_for(owner_id, body, false).await
+    }
+
+    pub async fn search_metadata_for(
+        &self,
+        owner_id: &str,
+        body: &Value,
+        strip: bool,
+    ) -> Result<Value, DbError> {
+        let page = body.get("page").and_then(Value::as_u64).unwrap_or(1).max(1) as usize;
+        let size = body
+            .get("size")
+            .and_then(Value::as_u64)
+            .unwrap_or(250)
+            .clamp(1, 1000) as usize;
+        let album_ids = optional_ids(body.get("albumIds"));
+        let trashed = body.get("trashedBefore").is_some()
+            || body.get("trashedAfter").is_some()
+            || body.get("isTrashed").and_then(Value::as_bool) == Some(true);
+        let mut sql = String::from(
+            "SELECT asset.id, asset.ownerId FROM asset
+             LEFT JOIN asset_exif ON asset_exif.assetId = asset.id
+             WHERE 1 = 1",
+        );
+        let mut binds: Vec<SearchBind> = Vec::new();
+        if album_ids.is_empty() {
+            sql.push_str(" AND asset.ownerId = ?");
+            binds.push(SearchBind::Text(owner_id.to_string()));
+        } else {
+            sql.push_str(" AND asset.id IN (SELECT assetId FROM album_asset WHERE albumId IN (");
+            for (index, album_id) in album_ids.iter().enumerate() {
+                if index > 0 {
+                    sql.push(',');
+                }
+                sql.push('?');
+                binds.push(SearchBind::Text(album_id.clone()));
+            }
+            sql.push_str("))");
+        }
+        if trashed {
+            sql.push_str(" AND asset.deletedAt IS NOT NULL");
+        } else {
+            sql.push_str(" AND asset.deletedAt IS NULL");
+        }
+        if let Some(visibility) = body.get("visibility").and_then(Value::as_str) {
+            sql.push_str(" AND asset.visibility = ?");
+            binds.push(SearchBind::Text(visibility.to_string()));
+        } else if !trashed {
+            sql.push_str(" AND asset.visibility = 'timeline'");
+        }
+        if let Some(favorite) = body.get("isFavorite").and_then(Value::as_bool) {
+            sql.push_str(" AND asset.isFavorite = ?");
+            binds.push(SearchBind::Text(
+                if favorite { "1" } else { "0" }.to_string(),
+            ));
+        }
+        if let Some(kind) = body.get("type").and_then(Value::as_str) {
+            if kind == "IMAGE" || kind == "VIDEO" {
+                sql.push_str(" AND asset.type = ?");
+                binds.push(SearchBind::Text(kind.to_string()));
+            }
+        }
+        if let Some(id) = body.get("id").and_then(Value::as_str) {
+            sql.push_str(" AND asset.id = ?");
+            binds.push(SearchBind::Text(id.to_string()));
+        }
+        if let Some(checksum) = body.get("checksum").and_then(Value::as_str) {
+            if let Some(bytes) = decode_checksum(checksum) {
+                sql.push_str(" AND asset.checksum = ?");
+                binds.push(SearchBind::Blob(bytes));
+            } else {
+                sql.push_str(" AND 0");
+            }
+        }
+        push_like(
+            &mut sql,
+            &mut binds,
+            "asset.originalFileName",
+            body.get("originalFileName").and_then(Value::as_str),
+        );
+        push_like(
+            &mut sql,
+            &mut binds,
+            "IFNULL(asset_exif.description, '')",
+            body.get("description").and_then(Value::as_str),
+        );
+        if let Some(ocr) = body
+            .get("ocr")
+            .and_then(Value::as_str)
+            .filter(|value| !value.is_empty())
+        {
+            sql.push_str(
+                " AND asset.id IN (SELECT assetId FROM asset_ocr WHERE text LIKE ? AND isVisible = 1)",
+            );
+            binds.push(SearchBind::Text(format!("%{ocr}%")));
+        }
+        if let Some(query) = body
+            .get("query")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            sql.push_str(
+                " AND (asset.originalFileName LIKE ? OR IFNULL(asset_exif.description, '') LIKE ?
+                   OR asset.id IN (SELECT assetId FROM asset_ocr WHERE text LIKE ? AND isVisible = 1))",
+            );
+            let like = format!("%{query}%");
+            binds.push(SearchBind::Text(like.clone()));
+            binds.push(SearchBind::Text(like.clone()));
+            binds.push(SearchBind::Text(like));
+        }
+        push_time(
+            &mut sql,
+            &mut binds,
+            "asset.fileCreatedAt",
+            "<",
+            body.get("takenBefore"),
+        );
+        push_time(
+            &mut sql,
+            &mut binds,
+            "asset.fileCreatedAt",
+            ">",
+            body.get("takenAfter"),
+        );
+        push_time(
+            &mut sql,
+            &mut binds,
+            "asset.deletedAt",
+            "<",
+            body.get("trashedBefore"),
+        );
+        push_time(
+            &mut sql,
+            &mut binds,
+            "asset.deletedAt",
+            ">",
+            body.get("trashedAfter"),
+        );
+        push_exif_filter(&mut sql, &mut binds, body, "city", "asset_exif.city");
+        push_exif_filter(&mut sql, &mut binds, body, "state", "asset_exif.state");
+        push_exif_filter(&mut sql, &mut binds, body, "country", "asset_exif.country");
+        push_exif_filter(&mut sql, &mut binds, body, "make", "asset_exif.make");
+        push_exif_filter(&mut sql, &mut binds, body, "model", "asset_exif.model");
+        let order = if body.get("order").and_then(Value::as_str) == Some("asc") {
+            "ASC"
+        } else {
+            "DESC"
+        };
+        sql.push_str(&format!(
+            " ORDER BY asset.fileCreatedAt {order}, asset.id {order}"
+        ));
+        let mut query = sqlx::query_as::<_, (String, String)>(&sql);
+        for bind in &binds {
+            query = match bind {
+                SearchBind::Text(value) => query.bind(value),
+                SearchBind::Blob(value) => query.bind(value),
+            };
+        }
+        let rows = query.fetch_all(self.pool()).await?;
+        let start = (page - 1).saturating_mul(size);
+        let page_rows: Vec<_> = rows.iter().skip(start).take(size + 1).cloned().collect();
+        let has_next = page_rows.len() > size;
+        let mut items = Vec::new();
+        for (id, asset_owner) in page_rows.into_iter().take(size) {
+            if strip || asset_owner != owner_id {
+                items.push(self.share_asset_json(&asset_owner, &id, strip).await?);
+            } else {
+                items.push(self.asset_json(&asset_owner, &id).await?);
+            }
+        }
+        let count = items.len();
+        Ok(json!({
+            "assets": {
+                "total": rows.len(),
+                "count": count,
+                "items": items,
+                "facets": [],
+                "nextPage": has_next.then(|| (page + 1).to_string()),
+                "nextCursor": null,
+            }
+        }))
+    }
+
+    pub async fn search_random(&self, owner_id: &str, body: &Value) -> Result<Value, DbError> {
+        let size = body
+            .get("size")
+            .and_then(Value::as_u64)
+            .unwrap_or(1)
+            .clamp(1, 1000) as i64;
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT id FROM asset
+             WHERE ownerId = ? AND deletedAt IS NULL AND visibility = 'timeline'
+             ORDER BY RANDOM() LIMIT ?",
+        )
+        .bind(owner_id)
+        .bind(size)
+        .fetch_all(self.pool())
+        .await?;
+        let mut items = Vec::new();
+        for id in ids {
+            items.push(self.asset_json(owner_id, &id).await?);
+        }
+        Ok(Value::Array(items))
+    }
+
+    pub async fn list_asset_metadata(
+        &self,
+        owner_id: &str,
+        asset_id: &str,
+    ) -> Result<Value, DbError> {
+        self.asset_record(owner_id, asset_id).await?;
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT key, value, updatedAt FROM asset_metadata WHERE assetId = ? ORDER BY key",
+        )
+        .bind(asset_id)
+        .fetch_all(self.pool())
+        .await?;
+        Ok(Value::Array(
+            rows.into_iter()
+                .map(|(key, value, updated_at)| {
+                    json!({
+                        "key": key,
+                        "value": serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value)),
+                        "updatedAt": updated_at,
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    pub async fn upsert_asset_metadata(
+        &self,
+        owner_id: &str,
+        asset_id: &str,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        self.asset_record(owner_id, asset_id).await?;
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or(DbError::Validation)?;
+        let now = now_iso();
+        for item in items {
+            let Some(key) = item.get("key").and_then(Value::as_str) else {
+                return Err(DbError::Validation);
+            };
+            let value = item.get("value").cloned().unwrap_or(Value::Null);
+            sqlx::query(
+                "INSERT INTO asset_metadata (assetId, key, value, updatedAt, updateId)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(assetId, key) DO UPDATE SET
+                    value = excluded.value, updatedAt = excluded.updatedAt, updateId = excluded.updateId",
+            )
+            .bind(asset_id)
+            .bind(key)
+            .bind(value.to_string())
+            .bind(&now)
+            .bind(new_update_id())
+            .execute(self.pool())
+            .await?;
+        }
+        self.list_asset_metadata(owner_id, asset_id).await
+    }
+
+    pub async fn bulk_upsert_asset_metadata(
+        &self,
+        owner_id: &str,
+        body: &Value,
+    ) -> Result<Value, DbError> {
+        let items = body
+            .get("items")
+            .and_then(Value::as_array)
+            .ok_or(DbError::Validation)?;
+        let mut out = Vec::new();
+        for item in items {
+            let Some(asset_id) = item.get("assetId").and_then(Value::as_str) else {
+                return Err(DbError::Validation);
+            };
+            let Some(key) = item.get("key").and_then(Value::as_str) else {
+                return Err(DbError::Validation);
+            };
+            self.asset_record(owner_id, asset_id).await?;
+            let value = item.get("value").cloned().unwrap_or(Value::Null);
+            let now = now_iso();
+            sqlx::query(
+                "INSERT INTO asset_metadata (assetId, key, value, updatedAt, updateId)
+                 VALUES (?, ?, ?, ?, ?)
+                 ON CONFLICT(assetId, key) DO UPDATE SET
+                    value = excluded.value, updatedAt = excluded.updatedAt, updateId = excluded.updateId",
+            )
+            .bind(asset_id)
+            .bind(key)
+            .bind(value.to_string())
+            .bind(&now)
+            .bind(new_update_id())
+            .execute(self.pool())
+            .await?;
+            out.push(json!({
+                "assetId": asset_id,
+                "key": key,
+                "value": value,
+                "updatedAt": now,
+            }));
+        }
+        Ok(Value::Array(out))
+    }
+
     pub async fn original_response(
         &self,
         owner_id: &str,
@@ -1902,6 +2272,76 @@ fn json_f64(value: Option<&Value>) -> Option<f64> {
         item.as_f64()
             .or_else(|| item.as_i64().map(|number| number as f64))
     })
+}
+
+enum SearchBind {
+    Text(String),
+    Blob(Vec<u8>),
+}
+
+fn optional_ids(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn push_like(sql: &mut String, binds: &mut Vec<SearchBind>, column: &str, value: Option<&str>) {
+    let Some(value) = value.filter(|item| !item.is_empty()) else {
+        return;
+    };
+    sql.push_str(&format!(" AND {column} LIKE ?"));
+    binds.push(SearchBind::Text(format!("%{value}%")));
+}
+
+fn push_time(
+    sql: &mut String,
+    binds: &mut Vec<SearchBind>,
+    column: &str,
+    op: &str,
+    value: Option<&Value>,
+) {
+    let Some(text) = value
+        .and_then(Value::as_str)
+        .filter(|item| !item.is_empty())
+    else {
+        return;
+    };
+    sql.push_str(&format!(" AND {column} {op} ?"));
+    binds.push(SearchBind::Text(text.to_string()));
+}
+
+fn push_exif_filter(
+    sql: &mut String,
+    binds: &mut Vec<SearchBind>,
+    body: &Value,
+    key: &str,
+    column: &str,
+) {
+    let Some(value) = body.get(key) else {
+        return;
+    };
+    let include_null = body.get("includeNull").and_then(Value::as_bool) == Some(true);
+    if value.is_null() {
+        if include_null {
+            sql.push_str(&format!(" AND ({column} IS NULL OR {column} = '')"));
+        } else {
+            sql.push_str(&format!(" AND {column} IS NULL"));
+        }
+        return;
+    }
+    let Some(text) = value.as_str() else {
+        return;
+    };
+    sql.push_str(&format!(" AND {column} = ?"));
+    binds.push(SearchBind::Text(text.to_string()));
+    let _ = include_null;
 }
 
 fn is_unique(error: &DbError) -> bool {

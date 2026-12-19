@@ -10,6 +10,21 @@ use serde_json::{json, Value};
 use crate::db::{App, ClientDevice, DbError, UserDocument};
 
 pub(crate) const COOKIE_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
+pub(crate) const SERVER_MAJOR: i64 = 4;
+pub(crate) const SERVER_MINOR: i64 = 0;
+pub(crate) const SERVER_PATCH: i64 = 0;
+/// Album pinning. Resumable uploads stay off on this Pi build.
+pub(crate) const SERVER_FEATURE_LEVEL: i64 = 4;
+
+pub(crate) fn server_version_json() -> Value {
+    json!({
+        "major": SERVER_MAJOR,
+        "minor": SERVER_MINOR,
+        "patch": SERVER_PATCH,
+        "prerelease": null,
+        "featureLevel": SERVER_FEATURE_LEVEL,
+    })
+}
 
 pub fn router(app: App) -> Router {
     Router::new()
@@ -19,17 +34,39 @@ pub fn router(app: App) -> Router {
         .route("/api/server/features", get(features))
         .route("/api/server/config", get(server_config))
         .route("/api/auth/login", post(login))
+        .route("/api/auth/admin-sign-up", post(admin_sign_up))
         .route("/api/auth/validateToken", post(validate_token))
         .route("/api/auth/logout", post(logout))
         .route(
             "/api/users/me",
-            get(current_user).put(crate::http_users::update_me),
+            get(current_user)
+                .put(crate::http_users::update_me)
+                .patch(crate::http_users::update_me),
         )
         .route(
             "/api/users/me/preferences",
-            get(preferences).put(crate::http_users::update_preferences),
+            get(preferences)
+                .put(crate::http_users::update_preferences)
+                .patch(crate::http_users::update_preferences),
         )
+        .route("/api/users", get(crate::http_users::list_users))
+        .route("/api/users/{id}", get(crate::http_users::public_user))
         .route("/api/server/media-types", get(media_types))
+        .route("/api/server/version-history", get(version_history))
+        .route(
+            "/api/futo-backups/integrations/immich/status",
+            get(futo_backup_status),
+        )
+        .route("/api/futo-backups/socket.io", get(futo_backup_socket))
+        .route("/api/futo-backups/socket.io/", get(futo_backup_socket))
+        .route(
+            "/api/futo-backups/{*path}",
+            get(futo_backup_disabled)
+                .post(futo_backup_disabled)
+                .put(futo_backup_disabled)
+                .patch(futo_backup_disabled)
+                .delete(futo_backup_disabled),
+        )
         .merge(crate::http_users::routes())
         .merge(crate::http_account::routes())
         .merge(crate::http_config::routes())
@@ -50,9 +87,76 @@ pub fn router(app: App) -> Router {
         .merge(crate::http_oauth::routes())
         .merge(crate::http_media::routes())
         .merge(crate::http_shares::routes())
+        .route("/custom.css", get(custom_css))
         .fallback(crate::web::browser_document)
         .layer(DefaultBodyLimit::disable())
+        .layer(axum::middleware::from_fn_with_state(
+            app.clone(),
+            security_headers,
+        ))
         .with_state(app)
+}
+
+async fn security_headers(
+    State(app): State<App>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> Response {
+    let mut response = next.run(request).await;
+    let headers = response.headers_mut();
+    headers.insert(
+        header::HeaderName::from_static("x-content-type-options"),
+        header::HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("referrer-policy"),
+        header::HeaderValue::from_static("same-origin"),
+    );
+    headers.insert(
+        header::HeaderName::from_static("x-frame-options"),
+        header::HeaderValue::from_static("SAMEORIGIN"),
+    );
+    // Plain HTTP on the LAN must keep working, so CSP does not upgrade requests.
+    if let Ok(value) = header::HeaderValue::from_str(&csp_header(app.web_root())) {
+        headers.insert(
+            header::HeaderName::from_static("content-security-policy"),
+            value,
+        );
+    }
+    response
+}
+
+fn csp_header(web_root: &std::path::Path) -> String {
+    let mut script = String::from("'self' 'wasm-unsafe-eval' https://www.gstatic.com");
+    let style = String::from("'self' 'unsafe-inline'");
+    if let Ok(text) = std::fs::read_to_string(web_root.join(".csp.json")) {
+        if let Ok(json) = serde_json::from_str::<Value>(&text) {
+            if let Some(hashes) = json.get("script-src").and_then(Value::as_array) {
+                for hash in hashes.iter().filter_map(Value::as_str) {
+                    script.push(' ');
+                    script.push_str(hash);
+                }
+            }
+            // Keep 'unsafe-inline' for styles. Adding hashes would disable it and
+            // block the UI's style attributes.
+        }
+    } else {
+        script.push_str(" 'unsafe-inline'");
+    }
+    format!(
+        "default-src 'self'; script-src {script}; style-src {style}; img-src 'self' data: blob:; media-src 'self' data: blob:; connect-src 'self' blob: https://pay.futo.org https://static.immich.cloud https://tiles.immich.cloud; worker-src 'self' blob:; frame-src 'self'; object-src 'none'; base-uri 'self'"
+    )
+}
+
+async fn custom_css(State(app): State<App>) -> Response {
+    let css = match app.admin_config().await {
+        Ok(config) => config["theme"]["customCss"]
+            .as_str()
+            .unwrap_or("")
+            .to_string(),
+        Err(_) => String::new(),
+    };
+    ([(header::CONTENT_TYPE, "text/css; charset=utf-8")], css).into_response()
 }
 
 async fn well_known() -> Response {
@@ -65,11 +169,53 @@ async fn ping() -> Response {
 
 async fn version() -> Response {
     json_ok(json!({
-        "major": 3,
-        "minor": 4,
-        "patch": 2,
+        "major": 4,
+        "minor": 0,
+        "patch": 0,
         "prerelease": null,
+        "featureLevel": SERVER_FEATURE_LEVEL,
     }))
+}
+
+async fn version_history() -> Response {
+    json_ok(json!([]))
+}
+
+async fn futo_backup_status() -> Response {
+    json_ok(json!({ "resticAvailable": false }))
+}
+
+async fn futo_backup_disabled() -> Response {
+    message(
+        StatusCode::NOT_FOUND,
+        "FUTO Backups is not available on this server",
+    )
+}
+
+async fn futo_backup_socket(ws: axum::extract::ws::WebSocketUpgrade) -> Response {
+    ws.on_upgrade(|mut socket| async move {
+        let open = format!(
+            "0{{\"sid\":\"{}\",\"upgrades\":[],\"pingInterval\":25000,\"pingTimeout\":20000,\"maxPayload\":1000000}}",
+            crate::db::new_id()
+        );
+        let _ = socket
+            .send(axum::extract::ws::Message::Text(open.into()))
+            .await;
+        while let Some(Ok(message)) = socket.recv().await {
+            if let axum::extract::ws::Message::Text(text) = message {
+                if text.starts_with('2') {
+                    let _ = socket
+                        .send(axum::extract::ws::Message::Text("3".into()))
+                        .await;
+                } else if text.starts_with("40") {
+                    let ack = format!("40{}", json!({ "sid": crate::db::new_id() }));
+                    let _ = socket
+                        .send(axum::extract::ws::Message::Text(ack.into()))
+                        .await;
+                }
+            }
+        }
+    })
 }
 
 async fn features(State(app): State<App>) -> Response {
@@ -89,6 +235,20 @@ async fn server_config(State(app): State<App>) -> Response {
     json_ok(app.server_config_body(&config, app.admin_onboarded().await))
 }
 
+async fn admin_sign_up(State(app): State<App>, request: Request) -> Response {
+    let Ok(bytes) = axum::body::to_bytes(request.into_body(), 64 * 1024).await else {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    };
+    let body: Value = match serde_json::from_slice(&bytes) {
+        Ok(body) => body,
+        Err(_) => return message(StatusCode::BAD_REQUEST, "Validation failed"),
+    };
+    match app.admin_sign_up(&body).await {
+        Ok(user) => (StatusCode::CREATED, axum::Json(user_json(&user))).into_response(),
+        Err(error) => crate::http_users::sign_up_error(error),
+    }
+}
+
 async fn login(State(app): State<App>, request: Request) -> Response {
     let secure = request_is_secure(&request);
     let headers = request.headers().clone();
@@ -100,7 +260,9 @@ async fn login(State(app): State<App>, request: Request) -> Response {
         Err(_) => return message(StatusCode::BAD_REQUEST, "Validation failed"),
     };
     if !valid_email(&credentials.email) {
-        return message(StatusCode::BAD_REQUEST, "Validation failed");
+        let mut issue = validation_issue("invalid_format", &["email"], "Invalid email");
+        issue["format"] = json!("email");
+        return validation_failed(vec![issue]);
     }
     let device = client_device(&headers);
     match app
@@ -214,11 +376,32 @@ pub(crate) async fn require_session(
     app: &App,
     headers: &HeaderMap,
 ) -> Result<crate::db::CurrentSession, Response> {
-    // A Session is accepted only from the immich_access_token cookie.
-    let Some(token) = cookie(headers, "immich_access_token") else {
-        return Err(message(StatusCode::UNAUTHORIZED, "Authentication required"));
-    };
-    let session = match app.session_user(&token).await {
+    // Cookie sessions stay origin-checked. API keys and Bearer tokens are used by
+    // the official CLI and the upstream e2e suite.
+    if cookie(headers, "immich_access_token").is_some() && cookie_cross_origin(headers) {
+        return Err(message(
+            StatusCode::FORBIDDEN,
+            "Cross-origin request blocked",
+        ));
+    }
+    if let Some(token) = cookie(headers, "immich_access_token") {
+        return finish_session(app, headers, &token).await;
+    }
+    if let Some(token) = bearer_token(headers) {
+        return finish_session(app, headers, &token).await;
+    }
+    if let Some(key) = header_text(headers, "x-api-key") {
+        return api_key_session(app, &key).await;
+    }
+    Err(message(StatusCode::UNAUTHORIZED, "Authentication required"))
+}
+
+async fn finish_session(
+    app: &App,
+    headers: &HeaderMap,
+    token: &str,
+) -> Result<crate::db::CurrentSession, Response> {
+    let session = match app.session_user(token).await {
         Ok(session) => session,
         Err(error) => return Err(db_error(error)),
     };
@@ -235,6 +418,49 @@ pub(crate) async fn require_session(
         return Err(db_error(error));
     }
     Ok(session)
+}
+
+async fn api_key_session(app: &App, key: &str) -> Result<crate::db::CurrentSession, Response> {
+    let found = match app.lookup_api_key(key).await {
+        Ok(found) => found,
+        Err(error) => return Err(db_error(error)),
+    };
+    let Some(found) = found else {
+        return Err(message(StatusCode::UNAUTHORIZED, "Invalid API key"));
+    };
+    let user = match app.read_user(&found.user_id, false).await {
+        Ok(Some(user)) => user,
+        Ok(None) => return Err(message(StatusCode::UNAUTHORIZED, "Authentication required")),
+        Err(error) => return Err(db_error(error)),
+    };
+    Ok(crate::db::CurrentSession {
+        session_id: format!("api-key:{}", user.id),
+        updated_at: crate::db::now_iso(),
+        app_version: None,
+        expires_at: None,
+        pin_expires_at: None,
+        elevated: true,
+        user,
+    })
+}
+
+fn bearer_token(headers: &HeaderMap) -> Option<String> {
+    let value = header_text(headers, "authorization")?;
+    value
+        .strip_prefix("Bearer ")
+        .or_else(|| value.strip_prefix("bearer "))
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .map(str::to_string)
+}
+
+fn header_text(headers: &HeaderMap, name: &str) -> Option<String> {
+    headers
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
 }
 
 pub(crate) fn login_response(
@@ -408,7 +634,53 @@ pub(crate) fn json_ok(body: Value) -> Response {
 }
 
 pub(crate) fn message(status: StatusCode, message: impl Into<String>) -> Response {
-    (status, axum::Json(json!({ "message": message.into() }))).into_response()
+    let text = message.into();
+    if status == StatusCode::BAD_REQUEST && text == "Validation failed" {
+        return validation_failed(vec![validation_issue("custom", &[], "Validation failed")]);
+    }
+    (status, axum::Json(json!({ "message": text }))).into_response()
+}
+
+pub(crate) fn validation_issue(code: &str, path: &[&str], message: &str) -> Value {
+    json!({
+        "code": code,
+        "path": path,
+        "message": message,
+    })
+}
+
+pub(crate) fn validation_failed(errors: Vec<Value>) -> Response {
+    (
+        StatusCode::BAD_REQUEST,
+        axum::Json(json!({
+            "message": "Validation failed",
+            "errors": errors,
+        })),
+    )
+        .into_response()
+}
+
+fn cookie_cross_origin(headers: &HeaderMap) -> bool {
+    if cookie(headers, "immich_access_token").is_none() {
+        return false;
+    }
+    if let Some(site) = header_str(headers, "sec-fetch-site") {
+        return site != "same-origin" && site != "none";
+    }
+    let Some(origin) = header_str(headers, "origin") else {
+        return false;
+    };
+    let Some(host) = header_str(headers, "host") else {
+        return true;
+    };
+    origin_host(origin).is_none_or(|origin_host| origin_host != host)
+}
+
+fn origin_host(origin: &str) -> Option<&str> {
+    let rest = origin
+        .strip_prefix("https://")
+        .or_else(|| origin.strip_prefix("http://"))?;
+    Some(rest.split('/').next().unwrap_or(rest))
 }
 
 pub(crate) fn db_error(error: DbError) -> Response {
@@ -418,7 +690,9 @@ pub(crate) fn db_error(error: DbError) -> Response {
         }
         DbError::InvalidToken => message(StatusCode::UNAUTHORIZED, "Invalid user token"),
         DbError::NotFound => message(StatusCode::NOT_FOUND, "Not found"),
-        DbError::Validation => message(StatusCode::BAD_REQUEST, "Validation failed"),
+        DbError::Validation => {
+            validation_failed(vec![validation_issue("custom", &[], "Validation failed")])
+        }
         DbError::Quota => message(StatusCode::BAD_REQUEST, "Quota has been exceeded!"),
         DbError::BadRequest(text) => message(StatusCode::BAD_REQUEST, text),
         DbError::Store(error) => {

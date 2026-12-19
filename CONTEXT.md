@@ -9,7 +9,7 @@ The HTTP calls the official Immich mobile app makes against server v3.3.6 on the
 _Avoid_: Full API, OpenAPI parity, Immich-compatible, Web UI
 
 **Web UI**:
-The official Immich browser app shipped with server v3.4.2. A recipient opens a shared link in it.
+The official Immich browser app shipped with server v4.0.0. A recipient opens a shared link in it.
 _Avoid_: A new frontend, the mobile app, admin console
 
 **ML service**:

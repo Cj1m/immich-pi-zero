@@ -230,7 +230,7 @@ impl App {
         let allow_upload = body
             .get("allowUpload")
             .and_then(Value::as_bool)
-            .unwrap_or(true);
+            .unwrap_or(false);
         let mut key = [0_u8; 50];
         getrandom::fill(&mut key).map_err(|error| DbError::Store(error.to_string()))?;
         let id = new_id();

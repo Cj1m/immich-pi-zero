@@ -17,7 +17,14 @@ pub(crate) fn routes() -> Router<App> {
             "/api/tags",
             get(list_tags).put(upsert_tags).post(create_tag),
         )
-        .route("/api/tags/assets", axum::routing::put(bulk_tag_assets))
+        .route(
+            "/api/tags/assets",
+            axum::routing::put(bulk_tag_assets).delete(bulk_untag_assets),
+        )
+        .route(
+            "/api/tags/assets/search",
+            axum::routing::post(query_tags_for_assets),
+        )
         .route(
             "/api/tags/{id}",
             get(get_tag)
@@ -115,6 +122,28 @@ async fn bulk_tag_assets(State(app): State<App>, request: Request) -> Response {
         Err(response) => return response,
     };
     match app.bulk_tag_assets(&user_id, &body).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn bulk_untag_assets(State(app): State<App>, request: Request) -> Response {
+    let (user_id, body) = match json_body(&app, request).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match app.bulk_untag_assets(&user_id, &body).await {
+        Ok(body) => json_ok(body),
+        Err(error) => db_error(error),
+    }
+}
+
+async fn query_tags_for_assets(State(app): State<App>, request: Request) -> Response {
+    let (user_id, body) = match json_body(&app, request).await {
+        Ok(value) => value,
+        Err(response) => return response,
+    };
+    match app.tags_for_assets(&user_id, &body).await {
         Ok(body) => json_ok(body),
         Err(error) => db_error(error),
     }

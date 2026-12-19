@@ -261,6 +261,29 @@ impl App {
         }))
     }
 
+    pub(crate) async fn get_api_key(&self, user_id: &str, id: &str) -> Result<Value, AccountFail> {
+        let row = self
+            .api_key_row(user_id, id)
+            .await?
+            .ok_or(AccountFail::BadRequest("API Key not found"))?;
+        Ok(api_key_json(&row))
+    }
+
+    pub(crate) async fn get_my_api_key(&self, secret: &str) -> Result<Value, AccountFail> {
+        let hashed = sha256(secret.as_bytes());
+        let row = sqlx::query_as::<_, ApiKeyRow>(
+            "SELECT id, name, createdAt AS created_at, updatedAt AS updated_at, permissions
+             FROM api_key WHERE key = ?",
+        )
+        .bind(hashed)
+        .fetch_optional(self.pool())
+        .await?;
+        let Some(row) = row else {
+            return Err(AccountFail::Unauthorized("Invalid API key"));
+        };
+        Ok(api_key_json(&row))
+    }
+
     pub(crate) async fn list_api_keys(&self, user_id: &str) -> Result<Value, AccountFail> {
         let rows = sqlx::query_as::<_, ApiKeyRow>(
             "SELECT id, name, createdAt AS created_at, updatedAt AS updated_at, permissions

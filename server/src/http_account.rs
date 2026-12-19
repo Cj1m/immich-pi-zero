@@ -27,9 +27,13 @@ pub(crate) struct Caller {
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/api-keys", get(list_api_keys).post(create_api_key))
+        .route("/api/api-keys/me", get(get_my_api_key))
         .route(
             "/api/api-keys/{id}",
-            put(update_api_key).delete(delete_api_key),
+            get(get_api_key)
+                .put(update_api_key)
+                .patch(update_api_key)
+                .delete(delete_api_key),
         )
         .route("/api/api-keys/{id}/rotate", post(rotate_api_key))
         .route("/api/sessions", get(list_sessions).delete(delete_sessions))
@@ -51,6 +55,34 @@ async fn list_api_keys(State(app): State<App>, request: Request) -> Response {
         Err(response) => return response,
     };
     match app.list_api_keys(&caller.user_id).await {
+        Ok(body) => json_ok(body),
+        Err(error) => account_error(error),
+    }
+}
+
+async fn get_my_api_key(State(app): State<App>, request: Request) -> Response {
+    let (headers, query) = request_parts(&request);
+    let pairs = query_pairs(&query);
+    let Some(secret) = header_value(&headers, "x-api-key").or_else(|| pair(&pairs, "apiKey"))
+    else {
+        return message(StatusCode::UNAUTHORIZED, "Invalid API key");
+    };
+    match app.get_my_api_key(&secret).await {
+        Ok(body) => json_ok(body),
+        Err(error) => account_error(error),
+    }
+}
+
+async fn get_api_key(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
+    let (headers, query) = request_parts(&request);
+    let caller = match account_caller(&app, &headers, &query, "apiKey.read").await {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
+    if uuid::Uuid::parse_str(&id).is_err() {
+        return message(StatusCode::BAD_REQUEST, "Validation failed");
+    }
+    match app.get_api_key(&caller.user_id, &id).await {
         Ok(body) => json_ok(body),
         Err(error) => account_error(error),
     }
@@ -376,7 +408,9 @@ pub(crate) async fn account_caller(
         library_auth(app, headers, &share, false).await?;
         return Err(message(StatusCode::FORBIDDEN, "Forbidden"));
     }
-    if cookie(headers, "immich_access_token").is_some() {
+    if cookie(headers, "immich_access_token").is_some()
+        || header_value(headers, "authorization").is_some()
+    {
         let session = require_session(app, headers).await?;
         return Ok(Caller {
             user_id: session.user.id,

@@ -22,6 +22,7 @@ const REQUEST_ORDER: &[&str] = &[
     "AlbumAssetsV2",
     "AlbumsV1",
     "AlbumsV2",
+    "AlbumsV3",
     "AlbumUsersV1",
     "AlbumToAssetsV1",
     "AssetExifsV1",
@@ -126,7 +127,27 @@ impl App {
                         .await?
                 }
                 "AlbumsV2" => {
-                    self.write_albums(&mut body, user_id, &checkpoints, &now_id)
+                    self.write_albums(&mut body, user_id, &checkpoints, &now_id, false)
+                        .await?
+                }
+                "AlbumsV3" => {
+                    self.write_albums(&mut body, user_id, &checkpoints, &now_id, true)
+                        .await?
+                }
+                "AlbumAssetsV2" => {
+                    self.write_album_assets_v2(&mut body, user_id, &checkpoints, &now_id)
+                        .await?
+                }
+                "AssetOcrV1" => {
+                    self.write_ocr(&mut body, user_id, &checkpoints, &now_id)
+                        .await?
+                }
+                "AssetMetadataV1" => {
+                    self.write_asset_metadata(&mut body, user_id, &checkpoints, &now_id)
+                        .await?
+                }
+                "UserMetadataV1" => {
+                    self.write_user_metadata(&mut body, user_id, &checkpoints, &now_id)
                         .await?
                 }
                 "AlbumUsersV1" => {
@@ -551,7 +572,9 @@ impl App {
         user_id: &str,
         checkpoints: &HashMap<String, String>,
         now_id: &str,
+        v3: bool,
     ) -> Result<(), DbError> {
+        let kind = if v3 { "AlbumV3" } else { "AlbumV2" };
         let deletes = self
             .audit_ids(
                 "SELECT updateId, albumId FROM album_audit WHERE ownerId = ? AND (? IS NULL OR updateId > ?) AND updateId < ? ORDER BY updateId",
@@ -571,32 +594,177 @@ impl App {
             "SELECT updateId AS update_id, id, albumName AS name, description,
                     createdAt AS created_at, updatedAt AS updated_at,
                     albumThumbnailAssetId AS thumbnail_asset_id,
-                    isActivityEnabled AS is_activity_enabled, albumOrder AS album_order
+                    isActivityEnabled AS is_activity_enabled, isPinned AS is_pinned,
+                    albumOrder AS album_order
              FROM album
              WHERE ownerId = ? AND (? IS NULL OR updateId > ?) AND updateId < ?
              ORDER BY updateId",
         )
         .bind(user_id)
-        .bind(cursor(checkpoints, "AlbumV2"))
-        .bind(cursor(checkpoints, "AlbumV2"))
+        .bind(cursor(checkpoints, kind))
+        .bind(cursor(checkpoints, kind))
         .bind(now_id)
         .fetch_all(self.pool())
         .await?;
         for album in rows {
+            let mut data = json!({
+                "id": album.id,
+                "name": album.name,
+                "description": album.description,
+                "createdAt": album.created_at,
+                "updatedAt": album.updated_at,
+                "thumbnailAssetId": album.thumbnail_asset_id,
+                "isActivityEnabled": album.is_activity_enabled != 0,
+                "order": album.album_order,
+            });
+            if v3 {
+                data["isPinned"] = json!(album.is_pinned != 0);
+            }
+            body.push_str(&sync_line(kind, data, &album.update_id));
+        }
+        Ok(())
+    }
+
+    async fn write_ocr(
+        &self,
+        body: &mut String,
+        user_id: &str,
+        checkpoints: &HashMap<String, String>,
+        now_id: &str,
+    ) -> Result<(), DbError> {
+        let rows = sqlx::query_as::<_, SyncOcr>(
+            "SELECT asset_ocr.updateId AS update_id, asset_ocr.id, asset_ocr.assetId AS asset_id,
+                    asset_ocr.text, asset_ocr.x1, asset_ocr.y1, asset_ocr.x2, asset_ocr.y2,
+                    asset_ocr.x3, asset_ocr.y3, asset_ocr.x4, asset_ocr.y4,
+                    asset_ocr.boxScore AS box_score, asset_ocr.textScore AS text_score,
+                    asset_ocr.isVisible AS is_visible
+             FROM asset_ocr JOIN asset ON asset.id = asset_ocr.assetId
+             WHERE asset.ownerId = ? AND (? IS NULL OR asset_ocr.updateId > ?) AND asset_ocr.updateId < ?
+             ORDER BY asset_ocr.updateId",
+        )
+        .bind(user_id)
+        .bind(cursor(checkpoints, "AssetOcrV1"))
+        .bind(cursor(checkpoints, "AssetOcrV1"))
+        .bind(now_id)
+        .fetch_all(self.pool())
+        .await?;
+        for row in rows {
             body.push_str(&sync_line(
-                "AlbumV2",
+                "AssetOcrV1",
                 json!({
-                    "id": album.id,
-                    "name": album.name,
-                    "description": album.description,
-                    "createdAt": album.created_at,
-                    "updatedAt": album.updated_at,
-                    "thumbnailAssetId": album.thumbnail_asset_id,
-                    "isActivityEnabled": album.is_activity_enabled != 0,
-                    "order": album.album_order,
+                    "id": row.id,
+                    "assetId": row.asset_id,
+                    "text": row.text,
+                    "x1": row.x1, "y1": row.y1, "x2": row.x2, "y2": row.y2,
+                    "x3": row.x3, "y3": row.y3, "x4": row.x4, "y4": row.y4,
+                    "boxScore": row.box_score,
+                    "textScore": row.text_score,
+                    "isVisible": row.is_visible != 0,
                 }),
-                &album.update_id,
+                &row.update_id,
             ));
+        }
+        Ok(())
+    }
+
+    async fn write_asset_metadata(
+        &self,
+        body: &mut String,
+        user_id: &str,
+        checkpoints: &HashMap<String, String>,
+        now_id: &str,
+    ) -> Result<(), DbError> {
+        let rows: Vec<(String, String, String, String)> = sqlx::query_as(
+            "SELECT asset_metadata.updateId, asset_metadata.assetId, asset_metadata.key, asset_metadata.value
+             FROM asset_metadata JOIN asset ON asset.id = asset_metadata.assetId
+             WHERE asset.ownerId = ? AND (? IS NULL OR asset_metadata.updateId > ?) AND asset_metadata.updateId < ?
+             ORDER BY asset_metadata.updateId",
+        )
+        .bind(user_id)
+        .bind(cursor(checkpoints, "AssetMetadataV1"))
+        .bind(cursor(checkpoints, "AssetMetadataV1"))
+        .bind(now_id)
+        .fetch_all(self.pool())
+        .await?;
+        for (update_id, asset_id, key, value) in rows {
+            body.push_str(&sync_line(
+                "AssetMetadataV1",
+                json!({
+                    "assetId": asset_id,
+                    "key": key,
+                    "value": serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value)),
+                }),
+                &update_id,
+            ));
+        }
+        Ok(())
+    }
+
+    async fn write_user_metadata(
+        &self,
+        body: &mut String,
+        user_id: &str,
+        checkpoints: &HashMap<String, String>,
+        now_id: &str,
+    ) -> Result<(), DbError> {
+        let rows: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT updateId, key, value FROM user_metadata
+             WHERE userId = ? AND (? IS NULL OR updateId > ?) AND updateId < ?
+             ORDER BY updateId",
+        )
+        .bind(user_id)
+        .bind(cursor(checkpoints, "UserMetadataV1"))
+        .bind(cursor(checkpoints, "UserMetadataV1"))
+        .bind(now_id)
+        .fetch_all(self.pool())
+        .await?;
+        for (update_id, key, value) in rows {
+            body.push_str(&sync_line(
+                "UserMetadataV1",
+                json!({
+                    "userId": user_id,
+                    "key": key,
+                    "value": serde_json::from_str::<Value>(&value).unwrap_or(Value::String(value)),
+                }),
+                &update_id,
+            ));
+        }
+        Ok(())
+    }
+
+    async fn write_album_assets_v2(
+        &self,
+        body: &mut String,
+        user_id: &str,
+        checkpoints: &HashMap<String, String>,
+        now_id: &str,
+    ) -> Result<(), DbError> {
+        let ids: Vec<(String, String)> = sqlx::query_as(
+            "SELECT asset.updateId, asset.id
+             FROM asset
+             JOIN album_asset ON album_asset.assetId = asset.id
+             JOIN album_user ON album_user.albumId = album_asset.albumId
+             WHERE album_user.userId = ? AND asset.ownerId != ?
+               AND (? IS NULL OR asset.updateId > ?) AND asset.updateId < ?
+             ORDER BY asset.updateId",
+        )
+        .bind(user_id)
+        .bind(user_id)
+        .bind(cursor(checkpoints, "AlbumAssetCreateV2"))
+        .bind(cursor(checkpoints, "AlbumAssetCreateV2"))
+        .bind(now_id)
+        .fetch_all(self.pool())
+        .await?;
+        for (update_id, asset_id) in ids {
+            if let Ok(asset) = self.asset_json(user_id, &asset_id).await {
+                body.push_str(&sync_line("AlbumAssetCreateV2", asset, &update_id));
+            } else if let Ok(Some(record)) = self.asset_by_id(&asset_id).await {
+                body.push_str(&sync_line(
+                    "AlbumAssetCreateV2",
+                    crate::media::sync_asset_json(&record),
+                    &update_id,
+                ));
+            }
         }
         Ok(())
     }
@@ -1165,7 +1333,27 @@ struct SyncAlbum {
     updated_at: String,
     thumbnail_asset_id: Option<String>,
     is_activity_enabled: i64,
+    is_pinned: i64,
     album_order: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct SyncOcr {
+    update_id: String,
+    id: String,
+    asset_id: String,
+    text: String,
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+    x3: f64,
+    y3: f64,
+    x4: f64,
+    y4: f64,
+    box_score: f64,
+    text_score: f64,
+    is_visible: i64,
 }
 
 #[derive(sqlx::FromRow)]
@@ -1378,6 +1566,7 @@ fn is_entity_type(kind: &str) -> bool {
             | "PartnerStackV1"
             | "AlbumV1"
             | "AlbumV2"
+            | "AlbumV3"
             | "AlbumDeleteV1"
             | "AlbumUserV1"
             | "AlbumUserBackfillV1"

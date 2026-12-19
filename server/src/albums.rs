@@ -15,6 +15,7 @@ struct AlbumRow {
     updated_at: String,
     album_thumbnail_asset_id: Option<String>,
     is_activity_enabled: i64,
+    is_pinned: i64,
     album_order: String,
     #[allow(dead_code)]
     update_id: String,
@@ -41,6 +42,7 @@ const ALBUM_SQL: &str = "SELECT
     album.updatedAt AS updated_at,
     album.albumThumbnailAssetId AS album_thumbnail_asset_id,
     album.isActivityEnabled AS is_activity_enabled,
+    album.isPinned AS is_pinned,
     album.albumOrder AS album_order,
     album.updateId AS update_id,
     (SELECT COUNT(*) FROM album_asset WHERE album_asset.albumId = album.id) AS asset_count
@@ -61,8 +63,8 @@ impl App {
         sqlx::query(
             "INSERT INTO album (
                 id, ownerId, albumName, description, createdAt, updatedAt,
-                albumThumbnailAssetId, isActivityEnabled, albumOrder, updateId
-            ) VALUES (?, ?, ?, ?, ?, ?, NULL, 1, 'desc', ?)",
+                albumThumbnailAssetId, isActivityEnabled, isPinned, albumOrder, updateId
+            ) VALUES (?, ?, ?, ?, ?, ?, NULL, 1, 0, 'desc', ?)",
         )
         .bind(&id)
         .bind(owner_id)
@@ -134,18 +136,22 @@ impl App {
         {
             row.is_activity_enabled = i64::from(flag);
         }
+        if let Some(flag) = body.get("isPinned").and_then(|value| value.as_bool()) {
+            row.is_pinned = i64::from(flag);
+        }
         if body.get("albumThumbnailAssetId").is_some() {
             row.album_thumbnail_asset_id =
                 body["albumThumbnailAssetId"].as_str().map(str::to_string);
         }
         sqlx::query(
             "UPDATE album SET albumName = ?, description = ?, albumOrder = ?, isActivityEnabled = ?,
-             albumThumbnailAssetId = ?, updatedAt = ?, updateId = ? WHERE id = ?",
+             isPinned = ?, albumThumbnailAssetId = ?, updatedAt = ?, updateId = ? WHERE id = ?",
         )
         .bind(&row.album_name)
         .bind(&row.description)
         .bind(&row.album_order)
         .bind(row.is_activity_enabled)
+        .bind(row.is_pinned)
         .bind(&row.album_thumbnail_asset_id)
         .bind(now_iso())
         .bind(new_update_id())
@@ -253,7 +259,7 @@ impl App {
         album_id: &str,
         asset_ids: &[String],
     ) -> Result<Value, DbError> {
-        self.require_owner(owner_id, album_id).await?;
+        self.require_album_editor(owner_id, album_id).await?;
         let mut results = Vec::new();
         for asset_id in asset_ids {
             results.push(self.link_asset(owner_id, album_id, asset_id).await?);
@@ -349,14 +355,28 @@ impl App {
 
     pub async fn remove_album_user(
         &self,
-        owner_id: &str,
+        session_user_id: &str,
         album_id: &str,
         user_id: &str,
     ) -> Result<(), DbError> {
-        self.require_owner(owner_id, album_id).await?;
-        let target = if user_id == "me" { owner_id } else { user_id };
+        let owner_id: Option<String> =
+            sqlx::query_scalar("SELECT ownerId FROM album WHERE id = ? AND deletedAt IS NULL")
+                .bind(album_id)
+                .fetch_optional(self.pool())
+                .await?;
+        let Some(owner_id) = owner_id else {
+            return Err(DbError::NotFound);
+        };
+        let target = if user_id == "me" {
+            session_user_id
+        } else {
+            user_id
+        };
         if target == owner_id {
             return Err(DbError::Validation);
+        }
+        if session_user_id != owner_id && session_user_id != target {
+            return Err(DbError::NotFound);
         }
         let removed = sqlx::query(
             "DELETE FROM album_user WHERE albumId = ? AND userId = ? AND role != 'owner'",
@@ -374,11 +394,42 @@ impl App {
         .bind(new_id())
         .bind(album_id)
         .bind(target)
-        .bind(owner_id)
+        .bind(&owner_id)
         .bind(new_update_id())
         .execute(self.pool())
         .await?;
         Ok(())
+    }
+
+    pub async fn album_statistics(&self, user_id: &str) -> Result<Value, DbError> {
+        let owned: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM album WHERE ownerId = ? AND deletedAt IS NULL",
+        )
+        .bind(user_id)
+        .fetch_one(self.pool())
+        .await?;
+        let shared: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM album
+             WHERE deletedAt IS NULL AND ownerId != ?
+               AND id IN (SELECT albumId FROM album_user WHERE userId = ?)",
+        )
+        .bind(user_id)
+        .bind(user_id)
+        .fetch_one(self.pool())
+        .await?;
+        let not_shared: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM album
+             WHERE ownerId = ? AND deletedAt IS NULL
+               AND (SELECT COUNT(*) FROM album_user WHERE albumId = album.id) <= 1",
+        )
+        .bind(user_id)
+        .fetch_one(self.pool())
+        .await?;
+        Ok(json!({
+            "owned": owned,
+            "shared": shared,
+            "notShared": not_shared,
+        }))
     }
 
     async fn link_asset(
@@ -473,6 +524,7 @@ impl App {
             "hasSharedLink": linked > 0,
             "assetCount": row.asset_count,
             "isActivityEnabled": row.is_activity_enabled != 0,
+            "isPinned": row.is_pinned != 0,
             "order": row.album_order,
         }))
     }
@@ -508,6 +560,22 @@ impl App {
         .fetch_optional(self.pool())
         .await?;
         id.map(|_| ()).ok_or(DbError::NotFound)
+    }
+
+    async fn require_album_editor(&self, user_id: &str, album_id: &str) -> Result<(), DbError> {
+        let role: Option<String> = sqlx::query_scalar(
+            "SELECT album_user.role FROM album_user
+             JOIN album ON album.id = album_user.albumId AND album.deletedAt IS NULL
+             WHERE album_user.albumId = ? AND album_user.userId = ?",
+        )
+        .bind(album_id)
+        .bind(user_id)
+        .fetch_optional(self.pool())
+        .await?;
+        match role.as_deref() {
+            Some("owner") | Some("editor") => Ok(()),
+            _ => Err(DbError::NotFound),
+        }
     }
 
     async fn touch_album(&self, album_id: &str) -> Result<(), DbError> {
