@@ -1270,7 +1270,10 @@ impl App {
         .fetch_optional(self.pool())
         .await?;
         let Some(asset) = asset else {
-            return Err(PeopleError::Status(StatusCode::NOT_FOUND, "Asset not found"));
+            return Err(PeopleError::Status(
+                StatusCode::NOT_FOUND,
+                "Asset not found",
+            ));
         };
         if asset.owner_id != caller || asset.visibility == "locked" {
             return Err(PeopleError::Status(
@@ -1366,9 +1369,8 @@ impl App {
         .bind(&person_id)
         .fetch_optional(self.pool())
         .await?;
-        let needs_thumbnail = thumb.is_some_and(|(face, path)| {
-            face.unwrap_or_default().is_empty() || path.is_empty()
-        });
+        let needs_thumbnail = thumb
+            .is_some_and(|(face, path)| face.unwrap_or_default().is_empty() || path.is_empty());
         if needs_thumbnail {
             self.refresh_feature_face(caller, &person_id).await?;
         }
@@ -1911,7 +1913,11 @@ struct FaceListRow {
 }
 
 impl App {
-    pub(crate) async fn asset_people(&self, asset_id: &str, viewer_id: &str) -> Result<Value, DbError> {
+    pub(crate) async fn asset_people(
+        &self,
+        asset_id: &str,
+        viewer_id: &str,
+    ) -> Result<Value, DbError> {
         let rows: Vec<PersonRow> = sqlx::query_as(
             "SELECT person.personGroupId AS person_group_id, person.name AS name,
                     person.birthDate AS birth_date, person.thumbnailPath AS thumbnail_path,
@@ -1933,7 +1939,11 @@ impl App {
         Ok(Value::Array(rows.into_iter().map(person_json).collect()))
     }
 
-    pub(crate) async fn asset_faces(&self, asset_id: &str, viewer_id: &str) -> Result<Value, DbError> {
+    pub(crate) async fn asset_faces(
+        &self,
+        asset_id: &str,
+        viewer_id: &str,
+    ) -> Result<Value, DbError> {
         let rows: Vec<FaceListRow> = sqlx::query_as(
             "SELECT asset_face.id AS id, asset_face.imageWidth AS image_width,
                     asset_face.imageHeight AS image_height, asset_face.boundingBoxX1 AS x1,

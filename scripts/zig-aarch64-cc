@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Zig linker wrapper for aarch64-unknown-linux-gnu.
+
+Cargo passes --target, which Zig 0.17 rejects. rustc 1.98 and newer also pass
+-Wl,--fix-cortex-a53-843419; Zig's cc driver rejects that flag even though
+zig ld.lld accepts it. Drop both so the documented Pi build still links.
+"""
+import os
+import sys
+
+ERRATUM = "--fix-cortex-a53-843419"
+
+
+def keep_wl(arg: str) -> str | None:
+    if not arg.startswith("-Wl,"):
+        return arg
+    parts = [part for part in arg[4:].split(",") if part and part != ERRATUM]
+    if not parts:
+        return None
+    return "-Wl," + ",".join(parts)
+
+
+args = []
+skip = False
+for arg in sys.argv[1:]:
+    if skip:
+        skip = False
+        continue
+    if arg in ("--target", "-target"):
+        skip = True
+        continue
+    if arg.startswith("--target=") or arg.startswith("-target="):
+        continue
+    if arg in (ERRATUM, f"-Wl,{ERRATUM}"):
+        continue
+    rewritten = keep_wl(arg)
+    if rewritten is None:
+        continue
+    args.append(rewritten)
+os.execvp("zig", ["zig", "cc", "-target", "aarch64-linux-gnu.2.36", *args])

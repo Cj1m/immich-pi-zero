@@ -177,7 +177,7 @@ async fn connect_socket(addr: std::net::SocketAddr, cookie: &str) -> Socket {
     let version = next_text(&mut socket).await;
     assert!(version.contains("on_server_version"), "{version}");
     assert!(version.contains("\"major\":3"), "{version}");
-    assert!(version.contains("\"patch\":6"), "{version}");
+    assert!(version.contains("\"patch\":2"), "{version}");
     socket
 }
 

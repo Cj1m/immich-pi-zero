@@ -56,7 +56,11 @@ async fn statistics(State(app): State<App>, request: Request) -> Response {
     }
 }
 
-async fn update_memory(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
+async fn update_memory(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
     let headers = request.headers().clone();
     let query = request.uri().query().unwrap_or("").to_string();
     let owner_id = match memory_owner(&app, &headers, &query).await {
@@ -76,7 +80,11 @@ async fn update_memory(State(app): State<App>, Path(id): Path<String>, request: 
     }
 }
 
-async fn delete_memory(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
+async fn delete_memory(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
     let headers = request.headers().clone();
     let query = request.uri().query().unwrap_or("").to_string();
     let owner_id = match memory_owner(&app, &headers, &query).await {
@@ -89,7 +97,11 @@ async fn delete_memory(State(app): State<App>, Path(id): Path<String>, request: 
     }
 }
 
-async fn remove_assets(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
+async fn remove_assets(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
     let headers = request.headers().clone();
     let query = request.uri().query().unwrap_or("").to_string();
     let owner_id = match memory_owner(&app, &headers, &query).await {
@@ -136,14 +148,17 @@ async fn memory_owner(app: &App, headers: &HeaderMap, query: &str) -> Result<Str
         slug: pair(&pairs, "slug"),
         ..ShareQuery::default()
     };
-    let share_header = headers.get("x-immich-share-key").is_some() || headers.get("x-immich-share-slug").is_some();
+    let share_header =
+        headers.get("x-immich-share-key").is_some() || headers.get("x-immich-share-slug").is_some();
     if share.key.is_some() || share.slug.is_some() || share_header {
         return match library_auth(app, headers, &share, false).await {
             Err(response) => Err(response),
             Ok(_) => Err(message(StatusCode::FORBIDDEN, "Forbidden")),
         };
     }
-    if cookie(headers, "immich_access_token").is_none() && cookie(headers, "immich_shared_link_token").is_some() {
+    if cookie(headers, "immich_access_token").is_none()
+        && cookie(headers, "immich_shared_link_token").is_some()
+    {
         return Err(message(StatusCode::FORBIDDEN, "Forbidden"));
     }
     Ok(require_session(app, headers).await?.user.id)
@@ -227,7 +242,10 @@ fn is_date(value: &str) -> bool {
     bytes.len() == 10
         && bytes[4] == b'-'
         && bytes[7] == b'-'
-        && bytes.iter().enumerate().all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
 }
 
 fn query_pairs(query: &str) -> Vec<(String, String)> {

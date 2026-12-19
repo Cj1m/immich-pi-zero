@@ -16,8 +16,14 @@ use crate::http_shares::{library_auth, ShareQuery};
 pub(crate) fn routes() -> Router<App> {
     Router::new()
         .route("/api/activities/statistics", get(statistics))
-        .route("/api/activities", get(list_activities).post(create_activity))
-        .route("/api/activities/{id}", axum::routing::delete(delete_activity))
+        .route(
+            "/api/activities",
+            get(list_activities).post(create_activity),
+        )
+        .route(
+            "/api/activities/{id}",
+            axum::routing::delete(delete_activity),
+        )
 }
 
 async fn list_activities(State(app): State<App>, request: Request) -> Response {
@@ -51,7 +57,10 @@ async fn statistics(State(app): State<App>, request: Request) -> Response {
         Ok(asset_id) => asset_id,
         Err(text) => return message(StatusCode::BAD_REQUEST, text),
     };
-    match app.activity_statistics(&user_id, &album_id, asset_id.as_deref()).await {
+    match app
+        .activity_statistics(&user_id, &album_id, asset_id.as_deref())
+        .await
+    {
         Ok(body) => json_ok(body),
         Err(error) => activity_error(error),
     }
@@ -78,7 +87,11 @@ async fn create_activity(State(app): State<App>, request: Request) -> Response {
     }
 }
 
-async fn delete_activity(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
+async fn delete_activity(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    request: Request,
+) -> Response {
     let headers = request.headers().clone();
     let raw_query = request.uri().query().unwrap_or("").to_string();
     let user_id = match viewer(&app, &headers, &raw_query).await {
@@ -101,14 +114,17 @@ async fn viewer(app: &App, headers: &HeaderMap, query: &str) -> Result<String, R
         slug: pair(&pairs, "slug"),
         ..ShareQuery::default()
     };
-    let share_header = headers.get("x-immich-share-key").is_some() || headers.get("x-immich-share-slug").is_some();
+    let share_header =
+        headers.get("x-immich-share-key").is_some() || headers.get("x-immich-share-slug").is_some();
     if share.key.is_some() || share.slug.is_some() || share_header {
         return match library_auth(app, headers, &share, false).await {
             Err(response) => Err(response),
             Ok(_) => Err(message(StatusCode::FORBIDDEN, "Forbidden")),
         };
     }
-    if cookie(headers, "immich_access_token").is_none() && cookie(headers, "immich_shared_link_token").is_some() {
+    if cookie(headers, "immich_access_token").is_none()
+        && cookie(headers, "immich_shared_link_token").is_some()
+    {
         return Err(message(StatusCode::FORBIDDEN, "Forbidden"));
     }
     Ok(require_session(app, headers).await?.user.id)
@@ -175,7 +191,11 @@ fn query_pairs(query: &str) -> Vec<(String, String)> {
 }
 
 fn pair(pairs: &[(String, String)], name: &str) -> Option<String> {
-    pairs.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone())
+    pairs
+        .iter()
+        .rev()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
 }
 
 fn decode(value: &str) -> String {

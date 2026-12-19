@@ -64,8 +64,8 @@ impl App {
 
     /// Drop edit-delete rows older than 31 days.
     pub async fn prune_edit_audits(&self) -> Result<(), DbError> {
-        let cutoff = (Utc::now() - Duration::days(AUDIT_DAYS))
-            .to_rfc3339_opts(SecondsFormat::Millis, true);
+        let cutoff =
+            (Utc::now() - Duration::days(AUDIT_DAYS)).to_rfc3339_opts(SecondsFormat::Millis, true);
         sqlx::query("DELETE FROM asset_edit_audit WHERE deletedAt < ?")
             .bind(cutoff)
             .execute(self.pool())
@@ -133,15 +133,13 @@ impl App {
                 sequence: sequence as i64,
             });
         }
-        sqlx::query(
-            "UPDATE asset SET isEdited = ?, updatedAt = ?, updateId = ? WHERE id = ?",
-        )
-        .bind(i64::from(!stored.is_empty()))
-        .bind(&now)
-        .bind(new_update_id())
-        .bind(asset_id)
-        .execute(&mut *transaction)
-        .await?;
+        sqlx::query("UPDATE asset SET isEdited = ?, updatedAt = ?, updateId = ? WHERE id = ?")
+            .bind(i64::from(!stored.is_empty()))
+            .bind(&now)
+            .bind(new_update_id())
+            .bind(asset_id)
+            .execute(&mut *transaction)
+            .await?;
         transaction.commit().await?;
         if let Err(error) = self.paint_edits(asset_id, &edits).await {
             eprintln!("edit thumbnail: {error:?}");
@@ -167,11 +165,10 @@ impl App {
             .bind(asset_id)
             .execute(self.pool())
             .await?;
-            let size = tokio::task::spawn_blocking(move || {
-                thumbs::oriented_size(&original, orientation)
-            })
-            .await
-            .unwrap_or(None);
+            let size =
+                tokio::task::spawn_blocking(move || thumbs::oriented_size(&original, orientation))
+                    .await
+                    .unwrap_or(None);
             if let Some((width, height)) = size {
                 self.store_edited_size(asset_id, width, height).await?;
             }
@@ -184,7 +181,9 @@ impl App {
         .await
         .unwrap_or(None);
         let Some((width, height)) = written else {
-            return Err(DbError::BadRequest("Asset dimensions are not available for editing"));
+            return Err(DbError::BadRequest(
+                "Asset dimensions are not available for editing",
+            ));
         };
         for (kind, file_name) in [
             ("thumbnail-edited", "thumbnail_edited.jpg"),
@@ -203,19 +202,27 @@ impl App {
             .await?;
         }
         self.store_edited_size(asset_id, width, height).await?;
-        self.hide_cropped_regions(asset_id, edits, source.bounds).await?;
+        self.hide_cropped_regions(asset_id, edits, source.bounds)
+            .await?;
         Ok(())
     }
 
-    async fn store_edited_size(&self, asset_id: &str, width: i64, height: i64) -> Result<(), DbError> {
-        sqlx::query("UPDATE asset SET width = ?, height = ?, updatedAt = ?, updateId = ? WHERE id = ?")
-            .bind(width)
-            .bind(height)
-            .bind(now_iso())
-            .bind(new_update_id())
-            .bind(asset_id)
-            .execute(self.pool())
-            .await?;
+    async fn store_edited_size(
+        &self,
+        asset_id: &str,
+        width: i64,
+        height: i64,
+    ) -> Result<(), DbError> {
+        sqlx::query(
+            "UPDATE asset SET width = ?, height = ?, updatedAt = ?, updateId = ? WHERE id = ?",
+        )
+        .bind(width)
+        .bind(height)
+        .bind(now_iso())
+        .bind(new_update_id())
+        .bind(asset_id)
+        .execute(self.pool())
+        .await?;
         Ok(())
     }
 
@@ -237,7 +244,10 @@ impl App {
                 })
                 .collect(),
         );
-        let packet = format!("42{}", json!(["AssetEditReadyV2", { "asset": asset, "edit": edit }]));
+        let packet = format!(
+            "42{}",
+            json!(["AssetEditReadyV2", { "asset": asset, "edit": edit }])
+        );
         let owner = asset["ownerId"].as_str().unwrap_or("");
         self.send_user_event(owner, &packet);
         Ok(())
@@ -316,8 +326,10 @@ impl App {
         let crop_box = (
             crop.parameters["x"].as_f64().unwrap_or(0.0),
             crop.parameters["y"].as_f64().unwrap_or(0.0),
-            crop.parameters["x"].as_f64().unwrap_or(0.0) + crop.parameters["width"].as_f64().unwrap_or(0.0),
-            crop.parameters["y"].as_f64().unwrap_or(0.0) + crop.parameters["height"].as_f64().unwrap_or(0.0),
+            crop.parameters["x"].as_f64().unwrap_or(0.0)
+                + crop.parameters["width"].as_f64().unwrap_or(0.0),
+            crop.parameters["y"].as_f64().unwrap_or(0.0)
+                + crop.parameters["height"].as_f64().unwrap_or(0.0),
         );
         let faces: Vec<StoredFace> = sqlx::query_as(
             "SELECT id, imageWidth AS image_width, imageHeight AS image_height,
@@ -365,13 +377,15 @@ impl App {
             if next == region.visible {
                 continue;
             }
-            sqlx::query("UPDATE asset_ocr SET isVisible = ?, updatedAt = ?, updateId = ? WHERE id = ?")
-                .bind(next)
-                .bind(&now)
-                .bind(new_update_id())
-                .bind(region.id)
-                .execute(self.pool())
-                .await?;
+            sqlx::query(
+                "UPDATE asset_ocr SET isVisible = ?, updatedAt = ?, updateId = ? WHERE id = ?",
+            )
+            .bind(next)
+            .bind(&now)
+            .bind(new_update_id())
+            .bind(region.id)
+            .execute(self.pool())
+            .await?;
         }
         Ok(())
     }
@@ -564,7 +578,9 @@ fn reject_uneditable(asset: &EditAsset, edits: &[EditAction]) -> Result<(), DbEr
         || ends_with_ignore(&asset.file_name, ".insp")
         || ends_with_ignore(&asset.original_path, ".insp")
     {
-        return Err(DbError::BadRequest("Editing panorama images is not supported"));
+        return Err(DbError::BadRequest(
+            "Editing panorama images is not supported",
+        ));
     }
     if asset.asset_type != "IMAGE" {
         return Err(DbError::BadRequest("Only images can be edited"));
@@ -573,15 +589,25 @@ fn reject_uneditable(asset: &EditAsset, edits: &[EditAction]) -> Result<(), DbEr
         return Err(DbError::BadRequest("Editing live photos is not supported"));
     }
     let Some(width) = asset.exif_width.filter(|value| *value > 0) else {
-        return Err(DbError::BadRequest("Asset dimensions are not available for editing"));
+        return Err(DbError::BadRequest(
+            "Asset dimensions are not available for editing",
+        ));
     };
     let Some(height) = asset.exif_height.filter(|value| *value > 0) else {
-        return Err(DbError::BadRequest("Asset dimensions are not available for editing"));
+        return Err(DbError::BadRequest(
+            "Asset dimensions are not available for editing",
+        ));
     };
-    let (width, height) = oriented_bounds(width, height, parse_orientation(asset.orientation.as_deref()));
+    let (width, height) = oriented_bounds(
+        width,
+        height,
+        parse_orientation(asset.orientation.as_deref()),
+    );
     if let Some(crop) = edits.iter().find(|edit| edit.action == "crop") {
         if edits[0].action != "crop" {
-            return Err(DbError::BadRequest("Crop action must be the first edit action"));
+            return Err(DbError::BadRequest(
+                "Crop action must be the first edit action",
+            ));
         }
         let x = crop.parameters["x"].as_i64().unwrap_or(0);
         let y = crop.parameters["y"].as_i64().unwrap_or(0);
@@ -639,7 +665,9 @@ fn parse_edits(body: &Value) -> Result<Vec<EditAction>, DbError> {
             action.to_string()
         };
         if seen.iter().any(|existing: &String| existing == &key) {
-            return Err(DbError::BadRequest("Duplicate edit actions are not allowed"));
+            return Err(DbError::BadRequest(
+                "Duplicate edit actions are not allowed",
+            ));
         }
         seen.push(key);
         edits.push(EditAction {
@@ -651,10 +679,18 @@ fn parse_edits(body: &Value) -> Result<Vec<EditAction>, DbError> {
 }
 
 fn crop_parameters(value: &Value) -> Result<Value, DbError> {
-    let x = json_int(value.get("x")).filter(|number| *number >= 0).ok_or(DbError::Validation)?;
-    let y = json_int(value.get("y")).filter(|number| *number >= 0).ok_or(DbError::Validation)?;
-    let width = json_int(value.get("width")).filter(|number| *number >= 1).ok_or(DbError::Validation)?;
-    let height = json_int(value.get("height")).filter(|number| *number >= 1).ok_or(DbError::Validation)?;
+    let x = json_int(value.get("x"))
+        .filter(|number| *number >= 0)
+        .ok_or(DbError::Validation)?;
+    let y = json_int(value.get("y"))
+        .filter(|number| *number >= 0)
+        .ok_or(DbError::Validation)?;
+    let width = json_int(value.get("width"))
+        .filter(|number| *number >= 1)
+        .ok_or(DbError::Validation)?;
+    let height = json_int(value.get("height"))
+        .filter(|number| *number >= 1)
+        .ok_or(DbError::Validation)?;
     Ok(json!({ "x": x, "y": y, "width": width, "height": height }))
 }
 
@@ -671,7 +707,10 @@ fn rotate_parameters(value: &Value) -> Result<Value, DbError> {
 }
 
 fn mirror_parameters(value: &Value) -> Result<Value, DbError> {
-    let axis = value.get("axis").and_then(Value::as_str).ok_or(DbError::Validation)?;
+    let axis = value
+        .get("axis")
+        .and_then(Value::as_str)
+        .ok_or(DbError::Validation)?;
     if axis != "horizontal" && axis != "vertical" {
         return Err(DbError::Validation);
     }
@@ -697,7 +736,9 @@ fn still_edits(edits: &[EditAction]) -> Vec<StillEdit> {
                 height: edit.parameters["height"].as_u64()? as u32,
             }),
             "rotate" => Some(StillEdit::Rotate(edit.parameters["angle"].as_u64()? as u32)),
-            "mirror" if edit.parameters["axis"] == "horizontal" => Some(StillEdit::MirrorHorizontal),
+            "mirror" if edit.parameters["axis"] == "horizontal" => {
+                Some(StillEdit::MirrorHorizontal)
+            }
             "mirror" => Some(StillEdit::MirrorVertical),
             _ => None,
         })
@@ -753,7 +794,10 @@ pub(crate) fn invert_face_box(
     let scale = edited_width / face.image_width;
     let mut points = [
         (face.x * scale, face.y * scale),
-        ((face.x + face.width) * scale, (face.y + face.height) * scale),
+        (
+            (face.x + face.width) * scale,
+            (face.y + face.height) * scale,
+        ),
     ];
     let mut current_width = edited_width;
     let mut current_height = edited_height;
@@ -761,8 +805,16 @@ pub(crate) fn invert_face_box(
         if edit.action == "rotate" {
             let angle = edit.parameters["angle"].as_f64().unwrap_or(0.0);
             let swapped = angle == 90.0 || angle == 270.0;
-            let new_width = if swapped { current_height } else { current_width };
-            let new_height = if swapped { current_width } else { current_height };
+            let new_width = if swapped {
+                current_height
+            } else {
+                current_width
+            };
+            let new_height = if swapped {
+                current_width
+            } else {
+                current_height
+            };
             let matrix = compose(
                 translate(new_width / 2.0, new_height / 2.0),
                 rotate(-angle.to_radians()),
@@ -808,20 +860,48 @@ struct Mat {
 }
 
 fn translate(x: f64, y: f64) -> Mat {
-    Mat { a: 1.0, b: 0.0, c: 0.0, d: 1.0, e: x, f: y }
+    Mat {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: x,
+        f: y,
+    }
 }
 
 fn rotate(radians: f64) -> Mat {
     let (sin, cos) = radians.sin_cos();
-    Mat { a: cos, b: sin, c: -sin, d: cos, e: 0.0, f: 0.0 }
+    Mat {
+        a: cos,
+        b: sin,
+        c: -sin,
+        d: cos,
+        e: 0.0,
+        f: 0.0,
+    }
 }
 
 fn flip_x() -> Mat {
-    Mat { a: -1.0, b: 0.0, c: 0.0, d: 1.0, e: 0.0, f: 0.0 }
+    Mat {
+        a: -1.0,
+        b: 0.0,
+        c: 0.0,
+        d: 1.0,
+        e: 0.0,
+        f: 0.0,
+    }
 }
 
 fn flip_y() -> Mat {
-    Mat { a: 1.0, b: 0.0, c: 0.0, d: -1.0, e: 0.0, f: 0.0 }
+    Mat {
+        a: 1.0,
+        b: 0.0,
+        c: 0.0,
+        d: -1.0,
+        e: 0.0,
+        f: 0.0,
+    }
 }
 
 fn compose(first: Mat, second: Mat, third: Mat) -> Mat {

@@ -51,7 +51,9 @@ async fn asset_faces(State(app): State<App>, request: Request) -> Response {
     else {
         return message(StatusCode::BAD_REQUEST, "Validation failed");
     };
-    if let Err(error) = crate::http_media::readable_asset(&app, &caller, &id, session.elevated).await {
+    if let Err(error) =
+        crate::http_media::readable_asset(&app, &caller, &id, session.elevated).await
+    {
         return crate::http_media::asset_read_response(error);
     }
     match app.asset_faces(&id, &caller).await {

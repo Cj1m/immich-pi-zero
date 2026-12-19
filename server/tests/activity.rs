@@ -27,9 +27,18 @@ fn config(dir: &Path) -> Config {
 }
 
 async fn call(app: &App, request: Request<Body>) -> (http::StatusCode, Vec<u8>) {
-    let response = immich_server::router(app.clone()).oneshot(request).await.unwrap();
+    let response = immich_server::router(app.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
     let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, bytes)
 }
 
@@ -65,13 +74,21 @@ fn upload(cookie: &str, bytes: &[u8]) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/assets")
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .header("cookie", cookie)
         .body(Body::from(body))
         .unwrap()
 }
 
-fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&str>) -> Request<Body> {
+fn json_request(
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(cookie) = cookie {
         builder = builder.header("cookie", cookie);
@@ -79,7 +96,9 @@ fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&st
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    builder.body(Body::from(body.unwrap_or("").to_string())).unwrap()
+    builder
+        .body(Body::from(body.unwrap_or("").to_string()))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -93,7 +112,9 @@ async fn album_activity_lists_likes_and_comments() {
                 .method("POST")
                 .uri("/api/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"email":"admin@example.com","password":"correct horse"}"#))
+                .body(Body::from(
+                    r#"{"email":"admin@example.com","password":"correct horse"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -118,7 +139,12 @@ async fn album_activity_lists_likes_and_comments() {
 
     let (status, body) = call(
         &app,
-        json_request("POST", "/api/albums", Some(&cookie), Some(r#"{"albumName":"Trip"}"#)),
+        json_request(
+            "POST",
+            "/api/albums",
+            Some(&cookie),
+            Some(r#"{"albumName":"Trip"}"#),
+        ),
     )
     .await;
     let album: Value = serde_json::from_slice(&body).unwrap();
@@ -227,7 +253,9 @@ async fn album_activity_lists_likes_and_comments() {
             "POST",
             "/api/activities",
             Some(&cookie),
-            Some(&format!(r#"{{"albumId":"{album_id}","assetId":"{asset_id}","type":"like"}}"#)),
+            Some(&format!(
+                r#"{{"albumId":"{album_id}","assetId":"{asset_id}","type":"like"}}"#
+            )),
         ),
     )
     .await;
@@ -237,7 +265,12 @@ async fn album_activity_lists_likes_and_comments() {
 
     let (status, body) = call(
         &app,
-        json_request("GET", &format!("/api/activities/statistics?albumId={album_id}"), Some(&cookie), None),
+        json_request(
+            "GET",
+            &format!("/api/activities/statistics?albumId={album_id}"),
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let stats: Value = serde_json::from_slice(&body).unwrap();
@@ -247,7 +280,12 @@ async fn album_activity_lists_likes_and_comments() {
 
     let (status, _) = call(
         &app,
-        json_request("DELETE", "/api/assets", Some(&cookie), Some(&format!(r#"{{"ids":["{asset_id}"]}}"#))),
+        json_request(
+            "DELETE",
+            "/api/assets",
+            Some(&cookie),
+            Some(&format!(r#"{{"ids":["{asset_id}"]}}"#)),
+        ),
     )
     .await;
     assert_eq!(status, 204);
@@ -258,7 +296,12 @@ async fn album_activity_lists_likes_and_comments() {
     assert_eq!(trashed[0]["id"], album_like_id);
     let (status, body) = call(
         &app,
-        json_request("GET", &format!("/api/activities/statistics?albumId={album_id}"), Some(&cookie), None),
+        json_request(
+            "GET",
+            &format!("/api/activities/statistics?albumId={album_id}"),
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let hidden: Value = serde_json::from_slice(&body).unwrap();
@@ -284,14 +327,24 @@ async fn album_activity_lists_likes_and_comments() {
 
     let (status, body) = call(
         &app,
-        json_request("DELETE", &format!("/api/activities/{comment_id}"), Some(&cookie), None),
+        json_request(
+            "DELETE",
+            &format!("/api/activities/{comment_id}"),
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     assert_eq!(status, 204);
     assert!(body.is_empty());
     let (status, body) = call(
         &app,
-        json_request("DELETE", &format!("/api/activities/{comment_id}"), Some(&cookie), None),
+        json_request(
+            "DELETE",
+            &format!("/api/activities/{comment_id}"),
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let gone: Value = serde_json::from_slice(&body).unwrap();
@@ -315,7 +368,9 @@ async fn album_activity_lists_likes_and_comments() {
             "POST",
             "/api/activities",
             Some(&cookie),
-            Some(&format!(r#"{{"albumId":"{album_id}","type":"comment","comment":"later"}}"#)),
+            Some(&format!(
+                r#"{{"albumId":"{album_id}","type":"comment","comment":"later"}}"#
+            )),
         ),
     )
     .await;
@@ -350,7 +405,9 @@ async fn album_activity_lists_likes_and_comments() {
             "POST",
             "/api/shared-links",
             Some(&cookie),
-            Some(&format!(r#"{{"type":"INDIVIDUAL","assetIds":["{asset_id}"]}}"#)),
+            Some(&format!(
+                r#"{{"type":"INDIVIDUAL","assetIds":["{asset_id}"]}}"#
+            )),
         ),
     )
     .await;

@@ -1126,10 +1126,7 @@ async fn stored_wasm_runs_on_upload_and_tag() {
 
 #[tokio::test]
 async fn ocr_extraction_trigger_runs_when_the_text_is_stored() {
-    let dir = std::env::temp_dir().join(format!(
-        "immich-workflow-ocr-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("immich-workflow-ocr-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let machine_learning_url = ocr_ml_server().await;

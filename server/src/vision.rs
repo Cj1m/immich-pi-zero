@@ -121,7 +121,7 @@ fn integer(value: &Value, default: i64) -> i64 {
 }
 
 fn progress(kind: &str, count: u64) {
-    if count > 0 && count % 25 == 0 {
+    if count > 0 && count.is_multiple_of(25) {
         eprintln!("{kind} progress {count}");
     }
 }
@@ -830,13 +830,12 @@ async fn read_one(
         .await
         .map_err(|error| format!("{error:?}"))?;
     // v3.4.2 emits AssetOcrExtracted after the lines are stored, including an empty read.
-    let owner_id: Option<String> = sqlx::query_scalar(
-        "SELECT ownerId FROM asset WHERE id = ? AND deletedAt IS NULL",
-    )
-    .bind(asset_id)
-    .fetch_optional(app.pool())
-    .await
-    .map_err(|error| format!("{error:?}"))?;
+    let owner_id: Option<String> =
+        sqlx::query_scalar("SELECT ownerId FROM asset WHERE id = ? AND deletedAt IS NULL")
+            .bind(asset_id)
+            .fetch_optional(app.pool())
+            .await
+            .map_err(|error| format!("{error:?}"))?;
     if let Some(owner_id) = owner_id {
         app.run_asset_workflows(&owner_id, asset_id, "AssetOcrExtraction")
             .await;

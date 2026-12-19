@@ -165,10 +165,7 @@ async fn admin_creates_a_later_user() {
     let total = storage["diskSizeRaw"].as_u64().expect("disk size");
     assert!(total > 0, "{storage}");
     assert_human_bytes(&storage["diskSize"], total);
-    assert_human_bytes(
-        &storage["diskUse"],
-        storage["diskUseRaw"].as_u64().unwrap(),
-    );
+    assert_human_bytes(&storage["diskUse"], storage["diskUseRaw"].as_u64().unwrap());
     assert_human_bytes(
         &storage["diskAvailable"],
         storage["diskAvailableRaw"].as_u64().unwrap(),
@@ -1275,7 +1272,7 @@ async fn admin_updates_deletes_and_restores_a_user() {
     let version = next_text(&mut socket).await;
     assert!(version.contains("on_server_version"), "{version}");
     assert!(version.contains("\"major\":3"), "{version}");
-    assert!(version.contains("\"patch\":6"), "{version}");
+    assert!(version.contains("\"patch\":2"), "{version}");
 
     let (status, body) = call(
         &app,

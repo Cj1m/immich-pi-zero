@@ -137,8 +137,8 @@ async fn password_login_reaches_the_signed_in_user() {
         call(&app, json_request("GET", "/api/server/version", None, None)).await;
     assert_eq!(status, 200);
     assert_eq!(body["major"], 3);
-    assert_eq!(body["minor"], 3);
-    assert_eq!(body["patch"], 6);
+    assert_eq!(body["minor"], 4);
+    assert_eq!(body["patch"], 2);
     assert!(body["prerelease"].is_null());
 
     let (status, body, _) = call(

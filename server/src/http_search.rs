@@ -42,8 +42,14 @@ async fn search_smart(State(app): State<App>, request: Request) -> Response {
     if !smart_search_enabled(&config) {
         return message(StatusCode::BAD_REQUEST, "Smart search is not enabled");
     }
-    let query = body["query"].as_str().map(str::trim).filter(|query| !query.is_empty());
-    let query_asset = body["queryAssetId"].as_str().map(str::trim).filter(|id| !id.is_empty());
+    let query = body["query"]
+        .as_str()
+        .map(str::trim)
+        .filter(|query| !query.is_empty());
+    let query_asset = body["queryAssetId"]
+        .as_str()
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
     let embedding = if let Some(query) = query {
         let model = config["machineLearning"]["clip"]["modelName"]
             .as_str()

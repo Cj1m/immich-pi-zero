@@ -238,7 +238,7 @@ async fn connect_socket(addr: std::net::SocketAddr, cookie: &str) -> Socket {
     let version = next_text(&mut socket).await;
     assert!(version.contains("on_server_version"), "{version}");
     assert!(version.contains("\"major\":3"), "{version}");
-    assert!(version.contains("\"patch\":6"), "{version}");
+    assert!(version.contains("\"patch\":2"), "{version}");
     socket
 }
 
@@ -260,12 +260,7 @@ async fn signed_in_asset_edits() {
     let (bea, bea_id) = add_user(&app, &ada, "bea@example.com", "Bea").await;
     let (cam, _cam_id) = add_user(&app, &ada, "cam@example.com", "Cam").await;
 
-    let asset_id = expect(
-        &app,
-        upload_named(&ada, &jpeg(40, 20, 20), "cat.jpg"),
-        201,
-    )
-    .await["id"]
+    let asset_id = expect(&app, upload_named(&ada, &jpeg(40, 20, 20), "cat.jpg"), 201).await["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -277,7 +272,12 @@ async fn signed_in_asset_edits() {
         .unwrap();
 
     let edits = format!("/api/assets/{asset_id}/edits");
-    let denied = expect(&app, json_request("PUT", &edits, None, Some(r#"{"edits":[]}"#)), 401).await;
+    let denied = expect(
+        &app,
+        json_request("PUT", &edits, None, Some(r#"{"edits":[]}"#)),
+        401,
+    )
+    .await;
     assert_eq!(denied["message"], "Authentication required");
     let shared = expect(
         &app,
@@ -293,7 +293,12 @@ async fn signed_in_asset_edits() {
     assert_eq!(shared["message"], "Forbidden");
     let stranger = expect(
         &app,
-        json_request("PUT", &edits, Some(&cam), Some(&edits_body(&crop(0, 0, 10, 10)))),
+        json_request(
+            "PUT",
+            &edits,
+            Some(&cam),
+            Some(&edits_body(&crop(0, 0, 10, 10))),
+        ),
         400,
     )
     .await;
@@ -353,7 +358,8 @@ async fn signed_in_asset_edits() {
     assert_eq!(payload[1]["asset"]["isEdited"], true);
     assert_eq!(payload[1]["edit"][0]["sequence"], 0);
     assert_eq!(payload[1]["edit"][0]["assetId"], asset_id);
-    let quiet = tokio::time::timeout(std::time::Duration::from_millis(400), cam_socket.next()).await;
+    let quiet =
+        tokio::time::timeout(std::time::Duration::from_millis(400), cam_socket.next()).await;
     assert!(quiet.is_err(), "guest received {quiet:?}");
 
     let duplicate = expect(
@@ -362,12 +368,19 @@ async fn signed_in_asset_edits() {
             "PUT",
             &edits,
             Some(&ada),
-            Some(&edits_body(&format!("{},{}", crop(0, 0, 10, 10), crop(0, 0, 4, 4)))),
+            Some(&edits_body(&format!(
+                "{},{}",
+                crop(0, 0, 10, 10),
+                crop(0, 0, 4, 4)
+            ))),
         ),
         400,
     )
     .await;
-    assert_eq!(duplicate["message"], "Duplicate edit actions are not allowed");
+    assert_eq!(
+        duplicate["message"],
+        "Duplicate edit actions are not allowed"
+    );
     let order = expect(
         &app,
         json_request(
@@ -382,7 +395,10 @@ async fn signed_in_asset_edits() {
         400,
     )
     .await;
-    assert_eq!(order["message"], "Crop action must be the first edit action");
+    assert_eq!(
+        order["message"],
+        "Crop action must be the first edit action"
+    );
     let bounds = expect(
         &app,
         json_request(
@@ -476,7 +492,12 @@ async fn signed_in_asset_edits() {
     assert_eq!(member["edits"][0]["id"], crop_id);
     let member_put = expect(
         &app,
-        json_request("PUT", &edits, Some(&bea), Some(&edits_body(&crop(0, 0, 8, 8)))),
+        json_request(
+            "PUT",
+            &edits,
+            Some(&bea),
+            Some(&edits_body(&crop(0, 0, 8, 8))),
+        ),
         400,
     )
     .await;
@@ -730,16 +751,14 @@ async fn signed_in_asset_edits() {
         400,
     )
     .await;
-    assert_eq!(same_axis["message"], "Duplicate edit actions are not allowed");
+    assert_eq!(
+        same_axis["message"],
+        "Duplicate edit actions are not allowed"
+    );
     let still = expect(&app, json_request("GET", &edits, Some(&ada), None), 200).await;
     assert_eq!(still["edits"].as_array().unwrap().len(), 2);
 
-    let gif_id = expect(
-        &app,
-        upload_named(&ada, &jpeg(18, 12, 7), "cat.gif"),
-        201,
-    )
-    .await["id"]
+    let gif_id = expect(&app, upload_named(&ada, &jpeg(18, 12, 7), "cat.gif"), 201).await["id"]
         .as_str()
         .unwrap()
         .to_string();
@@ -787,7 +806,10 @@ async fn signed_in_asset_edits() {
         400,
     )
     .await;
-    assert_eq!(locked["message"], "Not found or no asset.edit.create access");
+    assert_eq!(
+        locked["message"],
+        "Not found or no asset.edit.create access"
+    );
 
     sqlx::query(
         "INSERT INTO asset_edit_audit (id, editId, assetId, deletedAt) VALUES (?, ?, ?, ?), (?, ?, ?, ?)",
@@ -817,10 +839,11 @@ async fn signed_in_asset_edits() {
     assert!(old.is_none());
     assert_eq!(fresh.as_deref(), Some("new-edit-audit"));
 
-    let embedding: Vec<u8> = sqlx::query_scalar("SELECT embedding FROM asset_clip WHERE assetId = ?")
-        .bind(&asset_id)
-        .fetch_one(app.pool())
-        .await
-        .unwrap();
+    let embedding: Vec<u8> =
+        sqlx::query_scalar("SELECT embedding FROM asset_clip WHERE assetId = ?")
+            .bind(&asset_id)
+            .fetch_one(app.pool())
+            .await
+            .unwrap();
     assert_eq!(embedding, vec![1, 2, 3, 4]);
 }
