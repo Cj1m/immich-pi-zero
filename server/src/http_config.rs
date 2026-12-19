@@ -8,7 +8,7 @@ use axum::Router;
 use serde_json::Value;
 
 use crate::db::App;
-use crate::http::{db_error, json_ok, message, require_session};
+use crate::http::{db_error, json_ok, message, require_session, validation_failed};
 use crate::system_config::{storage_template_options, ConfigError};
 
 pub(crate) fn routes() -> Router<App> {
@@ -106,6 +106,7 @@ async fn put_config(State(app): State<App>, request: Request) -> Response {
         Ok(body) => json_ok(body),
         Err(ConfigError::Db(error)) => db_error(error),
         Err(ConfigError::Message(text)) => message(StatusCode::BAD_REQUEST, text),
+        Err(ConfigError::Validation(errors)) => validation_failed(errors),
     }
 }
 

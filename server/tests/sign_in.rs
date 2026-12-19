@@ -183,6 +183,9 @@ async fn password_login_reaches_the_signed_in_user() {
     .await;
     assert_eq!(status, 400, "{body}");
     assert_eq!(body["message"], "Validation failed");
+    assert_eq!(body["errors"][0]["path"][0], "email");
+    assert_eq!(body["errors"][0]["code"], "invalid_format");
+    assert_eq!(body["errors"][0]["format"], "email");
 
     let (status, body, cookies) = call(
         &app,

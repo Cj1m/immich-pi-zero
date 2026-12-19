@@ -17,6 +17,7 @@ const METADATA_KEY: &str = "system-config";
 pub(crate) enum ConfigError {
     Db(DbError),
     Message(String),
+    Validation(Vec<Value>),
 }
 
 impl ConfigError {
@@ -460,6 +461,31 @@ async fn validate_config(app: &App, current: &Value, incoming: &Value) -> Result
         .unwrap_or(false);
     if smtp_on && incoming["notifications"]["smtp"] != current["notifications"]["smtp"] {
         verify_smtp(&incoming["notifications"]["smtp"]["transport"]).await?;
+    }
+    let mut issues = Vec::new();
+    if let Some(timeout) = incoming["oauth"]["timeout"].as_i64() {
+        if timeout < 1 {
+            issues.push(json!({
+                "code": "too_small",
+                "path": ["oauth", "timeout"],
+                "message": "Too small: expected number to be >=1",
+                "minimum": 1,
+                "inclusive": true,
+            }));
+        }
+    }
+    if let Some(issuer) = incoming["oauth"]["issuerUrl"].as_str() {
+        if !issuer.is_empty() && !(issuer.starts_with("https://") || issuer.starts_with("http://"))
+        {
+            issues.push(json!({
+                "code": "custom",
+                "path": ["oauth", "issuerUrl"],
+                "message": "Issuer URL must be an empty string or a valid URL",
+            }));
+        }
+    }
+    if !issues.is_empty() {
+        return Err(ConfigError::Validation(issues));
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ use http::Request;
 use http_body_util::BodyExt;
 use image::{ImageFormat, Rgb, RgbImage};
 use immich_server::{App, Config};
-use serde_json::Value;
+use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn config(dir: &Path) -> Config {
@@ -604,4 +604,40 @@ async fn e2e_gaps_search_random_api_key_upload_and_album_editor() {
     assert_eq!(status, 200, "{added}");
     assert_eq!(added[0]["success"], true);
     let _ = first;
+}
+
+#[tokio::test]
+async fn validation_failures_include_v4_error_issues() {
+    let dir = std::env::temp_dir().join(format!("immich-v4-validation-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let app = prepare(&dir).await;
+    let cookie = login(&app).await;
+    let (status, config) = call(
+        &app,
+        json_request("GET", "/api/system-config", None, Some(&cookie)),
+    )
+    .await;
+    assert_eq!(status, 200, "{config}");
+    let mut body = config;
+    body["oauth"]["timeout"] = json!(0);
+    body["oauth"]["issuerUrl"] = json!("e2e-secret-value");
+    body["oauth"]["clientSecret"] = json!("e2e-secret-value");
+    let (status, failed) = call(
+        &app,
+        json_request(
+            "PUT",
+            "/api/system-config",
+            Some(&body.to_string()),
+            Some(&cookie),
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{failed}");
+    assert_eq!(failed["message"], "Validation failed");
+    assert_eq!(failed["errors"][0]["code"], "too_small");
+    assert_eq!(failed["errors"][0]["path"], json!(["oauth", "timeout"]));
+    assert_eq!(failed["errors"][0]["minimum"], 1);
+    assert_eq!(failed["errors"][1]["code"], "custom");
+    assert_eq!(failed["errors"][1]["path"], json!(["oauth", "issuerUrl"]));
+    assert!(!failed.to_string().contains("e2e-secret-value"));
 }

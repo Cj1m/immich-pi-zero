@@ -260,7 +260,9 @@ async fn login(State(app): State<App>, request: Request) -> Response {
         Err(_) => return message(StatusCode::BAD_REQUEST, "Validation failed"),
     };
     if !valid_email(&credentials.email) {
-        return message(StatusCode::BAD_REQUEST, "Validation failed");
+        let mut issue = validation_issue("invalid_format", &["email"], "Invalid email");
+        issue["format"] = json!("email");
+        return validation_failed(vec![issue]);
     }
     let device = client_device(&headers);
     match app
@@ -632,10 +634,27 @@ pub(crate) fn json_ok(body: Value) -> Response {
 }
 
 pub(crate) fn message(status: StatusCode, message: impl Into<String>) -> Response {
+    let text = message.into();
+    if status == StatusCode::BAD_REQUEST && text == "Validation failed" {
+        return validation_failed(vec![validation_issue("custom", &[], "Validation failed")]);
+    }
+    (status, axum::Json(json!({ "message": text }))).into_response()
+}
+
+pub(crate) fn validation_issue(code: &str, path: &[&str], message: &str) -> Value {
+    json!({
+        "code": code,
+        "path": path,
+        "message": message,
+    })
+}
+
+pub(crate) fn validation_failed(errors: Vec<Value>) -> Response {
     (
-        status,
+        StatusCode::BAD_REQUEST,
         axum::Json(json!({
-            "message": message.into(),
+            "message": "Validation failed",
+            "errors": errors,
         })),
     )
         .into_response()
@@ -671,7 +690,9 @@ pub(crate) fn db_error(error: DbError) -> Response {
         }
         DbError::InvalidToken => message(StatusCode::UNAUTHORIZED, "Invalid user token"),
         DbError::NotFound => message(StatusCode::NOT_FOUND, "Not found"),
-        DbError::Validation => message(StatusCode::BAD_REQUEST, "Validation failed"),
+        DbError::Validation => {
+            validation_failed(vec![validation_issue("custom", &[], "Validation failed")])
+        }
         DbError::Quota => message(StatusCode::BAD_REQUEST, "Quota has been exceeded!"),
         DbError::BadRequest(text) => message(StatusCode::BAD_REQUEST, text),
         DbError::Store(error) => {
