@@ -221,9 +221,9 @@ impl App {
                 if inserted.rows_affected() == 0 {
                     continue;
                 }
-                count += 1;
                 if !touched.iter().any(|id: &String| id == asset_id) {
                     touched.push(asset_id.clone());
+                    count += 1;
                 }
             }
         }

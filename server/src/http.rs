@@ -636,8 +636,6 @@ pub(crate) fn message(status: StatusCode, message: impl Into<String>) -> Respons
         status,
         axum::Json(json!({
             "message": message.into(),
-            "statusCode": status.as_u16(),
-            "errors": [],
         })),
     )
         .into_response()
