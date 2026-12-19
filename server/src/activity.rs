@@ -132,22 +132,34 @@ impl App {
             "like" => true,
             "comment" => false,
             _ => {
-                return Err(ActivityError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+                return Err(ActivityError::Status(
+                    StatusCode::BAD_REQUEST,
+                    "Validation failed",
+                ));
             }
         };
         let comment = match body.get("comment") {
             None => None,
             Some(Value::String(text)) => Some(text.clone()),
             Some(_) => {
-                return Err(ActivityError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+                return Err(ActivityError::Status(
+                    StatusCode::BAD_REQUEST,
+                    "Validation failed",
+                ));
             }
         };
         if liked {
             if comment.as_ref().is_some_and(|text| !text.is_empty()) {
-                return Err(ActivityError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+                return Err(ActivityError::Status(
+                    StatusCode::BAD_REQUEST,
+                    "Validation failed",
+                ));
             }
         } else if comment.as_ref().is_none_or(|text| text.trim().is_empty()) {
-            return Err(ActivityError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+            return Err(ActivityError::Status(
+                StatusCode::BAD_REQUEST,
+                "Validation failed",
+            ));
         }
         if !self.activity_enabled(user_id, &album_id).await? {
             return Err(ActivityError::Status(
@@ -156,7 +168,10 @@ impl App {
             ));
         }
         if liked {
-            if let Some(existing) = self.existing_like(user_id, &album_id, asset_id.as_deref()).await? {
+            if let Some(existing) = self
+                .existing_like(user_id, &album_id, asset_id.as_deref())
+                .await?
+            {
                 return Ok(ActivityWrite::Existing(activity_json(&existing)));
             }
         }
@@ -183,7 +198,11 @@ impl App {
         Ok(ActivityWrite::Created(activity_json(&row)))
     }
 
-    pub(crate) async fn delete_activity(&self, user_id: &str, id: &str) -> Result<(), ActivityError> {
+    pub(crate) async fn delete_activity(
+        &self,
+        user_id: &str,
+        id: &str,
+    ) -> Result<(), ActivityError> {
         let allowed: Option<i64> = sqlx::query_scalar(
             "SELECT 1 FROM activity
              WHERE id = ?
@@ -211,13 +230,12 @@ impl App {
     }
 
     async fn require_album_read(&self, user_id: &str, album_id: &str) -> Result<(), ActivityError> {
-        let member: Option<i64> = sqlx::query_scalar(
-            "SELECT 1 FROM album_user WHERE albumId = ? AND userId = ?",
-        )
-        .bind(album_id)
-        .bind(user_id)
-        .fetch_optional(self.pool())
-        .await?;
+        let member: Option<i64> =
+            sqlx::query_scalar("SELECT 1 FROM album_user WHERE albumId = ? AND userId = ?")
+                .bind(album_id)
+                .bind(user_id)
+                .fetch_optional(self.pool())
+                .await?;
         if member.is_none() {
             return Err(ActivityError::Status(
                 StatusCode::BAD_REQUEST,
@@ -263,11 +281,17 @@ impl App {
     }
 
     async fn activity_row(&self, id: &str) -> Result<ActivityRow, ActivityError> {
-        let row: Option<ActivityRow> = sqlx::query_as(&format!("{ACTIVITY_SQL} WHERE activity.id = ?"))
-            .bind(id)
-            .fetch_optional(self.pool())
-            .await?;
-        row.ok_or_else(|| ActivityError::Status(StatusCode::BAD_REQUEST, "Not found or no activity.create access"))
+        let row: Option<ActivityRow> =
+            sqlx::query_as(&format!("{ACTIVITY_SQL} WHERE activity.id = ?"))
+                .bind(id)
+                .fetch_optional(self.pool())
+                .await?;
+        row.ok_or_else(|| {
+            ActivityError::Status(
+                StatusCode::BAD_REQUEST,
+                "Not found or no activity.create access",
+            )
+        })
     }
 }
 
@@ -292,7 +316,10 @@ fn activity_json(row: &ActivityRow) -> Value {
 fn required_id(body: &Value, key: &str) -> Result<String, ActivityError> {
     match body.get(key).and_then(Value::as_str) {
         Some(id) if uuid::Uuid::parse_str(id).is_ok() => Ok(id.to_string()),
-        _ => Err(ActivityError::Status(StatusCode::BAD_REQUEST, "Validation failed")),
+        _ => Err(ActivityError::Status(
+            StatusCode::BAD_REQUEST,
+            "Validation failed",
+        )),
     }
 }
 
@@ -300,6 +327,9 @@ fn optional_id(body: &Value, key: &str) -> Result<Option<String>, ActivityError>
     match body.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(id)) if uuid::Uuid::parse_str(id).is_ok() => Ok(Some(id.clone())),
-        Some(_) => Err(ActivityError::Status(StatusCode::BAD_REQUEST, "Validation failed")),
+        Some(_) => Err(ActivityError::Status(
+            StatusCode::BAD_REQUEST,
+            "Validation failed",
+        )),
     }
 }

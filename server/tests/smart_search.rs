@@ -34,19 +34,21 @@ async fn ml_server() -> String {
         .chain(std::iter::repeat_n(0.0, 511))
         .collect();
     let clip = serde_json::to_string(&vector).unwrap();
-    let router = Router::new().route("/ping", get(|| async { "pong" })).route(
-        "/predict",
-        post(move || {
-            let clip = clip.clone();
-            async move {
-                Json(json!({
-                    "clip": clip,
-                    "imageHeight": 8,
-                    "imageWidth": 8,
-                }))
-            }
-        }),
-    );
+    let router = Router::new()
+        .route("/ping", get(|| async { "pong" }))
+        .route(
+            "/predict",
+            post(move || {
+                let clip = clip.clone();
+                async move {
+                    Json(json!({
+                        "clip": clip,
+                        "imageHeight": 8,
+                        "imageWidth": 8,
+                    }))
+                }
+            }),
+        );
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
@@ -75,7 +77,13 @@ async fn call(app: &App, request: Request<Body>) -> (http::StatusCode, Vec<u8>) 
         .await
         .unwrap();
     let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, bytes)
 }
 
@@ -139,7 +147,12 @@ async fn session(app: &App) -> String {
         .to_string()
 }
 
-fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&str>) -> Request<Body> {
+fn json_request(
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(cookie) = cookie {
         builder = builder.header("cookie", cookie);
@@ -147,7 +160,9 @@ fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&st
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    builder.body(Body::from(body.unwrap_or("").to_string())).unwrap()
+    builder
+        .body(Body::from(body.unwrap_or("").to_string()))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -174,14 +189,19 @@ async fn smart_search_uses_the_stored_clip_vector() {
     let created: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 201, "{created}");
     let id = created["id"].as_str().unwrap().to_string();
-    let bytes: i64 = sqlx::query_scalar("SELECT length(embedding) FROM asset_clip WHERE assetId = ?")
-        .bind(&id)
-        .fetch_one(app.pool())
-        .await
-        .unwrap();
+    let bytes: i64 =
+        sqlx::query_scalar("SELECT length(embedding) FROM asset_clip WHERE assetId = ?")
+            .bind(&id)
+            .fetch_one(app.pool())
+            .await
+            .unwrap();
     assert_eq!(bytes, 512 * 4);
 
-    let (status, body) = call(&app, json_request("POST", "/api/search/smart", None, Some("{}"))).await;
+    let (status, body) = call(
+        &app,
+        json_request("POST", "/api/search/smart", None, Some("{}")),
+    )
+    .await;
     let missing: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 401, "{missing}");
     assert_eq!(missing["message"], "Authentication required");
@@ -193,11 +213,19 @@ async fn smart_search_uses_the_stored_clip_vector() {
     .await;
     let empty: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 400, "{empty}");
-    assert_eq!(empty["message"], "Either `query` or `queryAssetId` must be set");
+    assert_eq!(
+        empty["message"],
+        "Either `query` or `queryAssetId` must be set"
+    );
 
     let (status, body) = call(
         &app,
-        json_request("POST", "/api/search/smart", Some(&cookie), Some(r#"{"query":"cat"}"#)),
+        json_request(
+            "POST",
+            "/api/search/smart",
+            Some(&cookie),
+            Some(r#"{"query":"cat"}"#),
+        ),
     )
     .await;
     let found: Value = serde_json::from_slice(&body).unwrap();
@@ -243,7 +271,12 @@ async fn smart_search_uses_the_stored_clip_vector() {
     document["machineLearning"]["clip"]["enabled"] = json!(false);
     let (status, saved_body) = call(
         &app,
-        json_request("PUT", "/api/system-config", Some(&cookie), Some(&document.to_string())),
+        json_request(
+            "PUT",
+            "/api/system-config",
+            Some(&cookie),
+            Some(&document.to_string()),
+        ),
     )
     .await;
     let saved: Value = serde_json::from_slice(&saved_body).unwrap();
@@ -255,7 +288,12 @@ async fn smart_search_uses_the_stored_clip_vector() {
     assert_eq!(still, 1);
     let (status, body) = call(
         &app,
-        json_request("POST", "/api/search/smart", Some(&cookie), Some(r#"{"query":"cat"}"#)),
+        json_request(
+            "POST",
+            "/api/search/smart",
+            Some(&cookie),
+            Some(r#"{"query":"cat"}"#),
+        ),
     )
     .await;
     let disabled: Value = serde_json::from_slice(&body).unwrap();
@@ -265,12 +303,20 @@ async fn smart_search_uses_the_stored_clip_vector() {
     document["machineLearning"]["clip"]["enabled"] = json!(true);
     let (status, saved_body) = call(
         &app,
-        json_request("PUT", "/api/system-config", Some(&cookie), Some(&document.to_string())),
+        json_request(
+            "PUT",
+            "/api/system-config",
+            Some(&cookie),
+            Some(&document.to_string()),
+        ),
     )
     .await;
     assert_eq!(status, 200, "{}", String::from_utf8_lossy(&saved_body));
 
-    sqlx::query("DELETE FROM asset_clip").execute(app.pool()).await.unwrap();
+    sqlx::query("DELETE FROM asset_clip")
+        .execute(app.pool())
+        .await
+        .unwrap();
     let (status, body) = call(
         &app,
         json_request("POST", "/api/search/smart", Some(&cookie), Some(&by_asset)),
@@ -278,11 +324,19 @@ async fn smart_search_uses_the_stored_clip_vector() {
     .await;
     let missing_vector: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 400, "{missing_vector}");
-    assert_eq!(missing_vector["message"], format!("Asset {id} has no embedding"));
+    assert_eq!(
+        missing_vector["message"],
+        format!("Asset {id} has no embedding")
+    );
 
     let (status, body) = call(
         &app,
-        json_request("POST", "/api/search/smart", Some(&cookie), Some(r#"{"query":"cat"}"#)),
+        json_request(
+            "POST",
+            "/api/search/smart",
+            Some(&cookie),
+            Some(r#"{"query":"cat"}"#),
+        ),
     )
     .await;
     let none: Value = serde_json::from_slice(&body).unwrap();

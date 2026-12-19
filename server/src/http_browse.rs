@@ -207,14 +207,17 @@ fn share_from_query(query: &str) -> ShareQuery {
 }
 
 async fn viewer(app: &App, headers: &HeaderMap, query: &ShareQuery) -> Result<String, Response> {
-    let share_header = headers.get("x-immich-share-key").is_some() || headers.get("x-immich-share-slug").is_some();
+    let share_header =
+        headers.get("x-immich-share-key").is_some() || headers.get("x-immich-share-slug").is_some();
     if query.key.is_some() || query.slug.is_some() || share_header {
         return match library_auth(app, headers, query, false).await {
             Err(response) => Err(response),
             Ok(_) => Err(message(StatusCode::FORBIDDEN, "Forbidden")),
         };
     }
-    if cookie(headers, "immich_access_token").is_none() && cookie(headers, "immich_shared_link_token").is_some() {
+    if cookie(headers, "immich_access_token").is_none()
+        && cookie(headers, "immich_shared_link_token").is_some()
+    {
         return Err(message(StatusCode::FORBIDDEN, "Forbidden"));
     }
     Ok(require_session(app, headers).await?.user.id)
@@ -261,7 +264,11 @@ fn query_pairs(query: &str) -> Vec<(String, String)> {
 }
 
 fn pair(pairs: &[(String, String)], name: &str) -> Option<String> {
-    pairs.iter().rev().find(|(key, _)| key == name).map(|(_, value)| value.clone())
+    pairs
+        .iter()
+        .rev()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
 }
 
 fn decode(value: &str) -> String {

@@ -116,36 +116,7 @@ Compile on another machine. Add the target once:
 rustup target add aarch64-unknown-linux-gnu
 ```
 
-Zig 0.17 rejects the target triple Cargo passes to the linker, so `cargo zigbuild` will fail. Save the following as `scripts/zig-aarch64-cc` and `scripts/zig-ar` and mark both executable.
-
-`scripts/zig-aarch64-cc`:
-
-```python
-#!/usr/bin/env python3
-import os, sys
-args, skip = [], False
-for arg in sys.argv[1:]:
-    if skip:
-        skip = False
-        continue
-    if arg in ("--target", "-target"):
-        skip = True
-        continue
-    if arg.startswith("--target=") or arg.startswith("-target="):
-        continue
-    args.append(arg)
-os.execvp("zig", ["zig", "cc", "-target", "aarch64-linux-gnu.2.36", *args])
-```
-
-`scripts/zig-ar`:
-
-```python
-#!/usr/bin/env python3
-import os, sys
-os.execvp("zig", ["zig", "ar", *sys.argv[1:]])
-```
-
-Then, from the repo root, with `zig` on `PATH`:
+Zig 0.17 rejects the target triple Cargo passes to the linker, so `cargo zigbuild` will fail. rustc 1.98 and newer also pass `-Wl,--fix-cortex-a53-843419`, which Zig's `cc` driver rejects. This repo ships `scripts/zig-aarch64-cc` and `scripts/zig-ar` to drop those arguments. Mark them executable if needed, then from the repo root, with `zig` on `PATH`:
 
 ```sh
 SKILL=scripts
@@ -239,8 +210,27 @@ Still photos are stored as JPEG thumbnails. HEIC originals do not decode. Video 
 
 ## Development
 
+CI runs these checks on every pull request to `master` and on every push to `master`. The same commands work locally:
+
 ```sh
-cargo test -p immich-server --offline -- --test-threads=8
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test -p immich-server --locked -- --test-threads=8
 ```
 
-Tests use a local data directory and do not need object storage or the machine-learning container.
+Clippy denies warnings. `clippy::result_large_err` is allowed at crate level because HTTP handlers return `Result<_, axum::response::Response>`.
+
+The default test run uses a local data directory and SQLite. It does not need object storage or the machine-learning container. `server/tests/s3_seal.rs` is skipped unless `IMMICH_S3_ENDPOINT` is set. To run the sealed-upload path against an S3-compatible server on port 9000:
+
+```sh
+# Example: a local MinIO-compatible server with path-style addressing.
+export IMMICH_S3_ENDPOINT=http://127.0.0.1:9000
+export IMMICH_S3_BUCKET=immich-ci
+export IMMICH_S3_REGION=us-east-1
+export IMMICH_S3_ACCESS_KEY_ID=minio
+export IMMICH_S3_SECRET_ACCESS_KEY=minio12345
+export IMMICH_S3_FORCE_PATH_STYLE=true
+cargo test -p immich-server --locked --test s3_seal -- --nocapture
+```
+
+The Pi release build is the Zig cross-compile in the Raspberry Pi section above. CI runs that build for `aarch64-unknown-linux-gnu` and checks that the newest `GLIBC_` symbol is 2.36 or older.

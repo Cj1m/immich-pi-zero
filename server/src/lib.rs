@@ -1,15 +1,17 @@
 //! Pi Immich server. The bundled web UI is Immich v3.4.2. Responses match that UI, and the v3.3.6 mobile app, where those clients can see them.
+//!
+//! HTTP handlers return `Result<_, axum::response::Response>`. Clippy's
+//! `result_large_err` lint would require boxing every one of those error
+//! responses; the type is the existing handler contract, so the lint is allowed.
+
+#![allow(clippy::result_large_err)]
 
 mod account;
-mod admin;
-mod http_admin;
-mod libraries;
-mod http_libraries;
-mod oauth;
-mod http_oauth;
 mod activity;
+mod admin;
 mod albums;
 mod browse;
+mod clusters;
 mod config;
 mod db;
 mod duplicates;
@@ -18,45 +20,49 @@ mod exif_meta;
 mod http;
 mod http_account;
 mod http_activity;
+mod http_admin;
 mod http_browse;
+mod http_clusters;
 mod http_config;
 mod http_duplicates;
-mod http_tags;
+mod http_libraries;
 mod http_media;
 mod http_memories;
+mod http_oauth;
+mod http_partners;
 mod http_people;
 mod http_pin;
 mod http_plugins;
-mod http_partners;
-mod http_workflows;
-mod http_clusters;
 mod http_search;
 mod http_shares;
+mod http_tags;
 mod http_users;
+mod http_workflows;
+mod libraries;
 mod media;
 mod memories;
 mod ml;
+mod oauth;
 mod partners;
 mod people;
 mod pin;
 mod plugins;
-mod shares;
-mod workflows;
-mod clusters;
 mod seal;
+mod shares;
 mod spool;
 mod store;
 mod sync;
 mod system_config;
 mod tags;
 mod thumbs;
-mod vision;
 mod users;
+mod vision;
 mod web;
+mod workflows;
 
 use std::net::SocketAddr;
 
-pub use config::{Config, StartupError};
+pub use config::{Config, S3Config, StartupError};
 pub use db::App;
 #[doc(hidden)]
 pub use exif_meta::{embed_exif, ExifFixture};

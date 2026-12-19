@@ -27,9 +27,18 @@ fn config(dir: &Path) -> Config {
 }
 
 async fn call(app: &App, request: Request<Body>) -> (http::StatusCode, Vec<u8>) {
-    let response = immich_server::router(app.clone()).oneshot(request).await.unwrap();
+    let response = immich_server::router(app.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
     let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, bytes)
 }
 
@@ -65,13 +74,21 @@ fn upload(cookie: &str, bytes: &[u8]) -> Request<Body> {
     Request::builder()
         .method("POST")
         .uri("/api/assets")
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .header("cookie", cookie)
         .body(Body::from(body))
         .unwrap()
 }
 
-fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&str>) -> Request<Body> {
+fn json_request(
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(cookie) = cookie {
         builder = builder.header("cookie", cookie);
@@ -79,7 +96,9 @@ fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&st
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    builder.body(Body::from(body.unwrap_or("").to_string())).unwrap()
+    builder
+        .body(Body::from(body.unwrap_or("").to_string()))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -93,7 +112,9 @@ async fn map_explore_and_folders_read_the_library() {
                 .method("POST")
                 .uri("/api/auth/login")
                 .header("content-type", "application/json")
-                .body(Body::from(r#"{"email":"admin@example.com","password":"correct horse"}"#))
+                .body(Body::from(
+                    r#"{"email":"admin@example.com","password":"correct horse"}"#,
+                ))
                 .unwrap(),
         )
         .await
@@ -130,7 +151,11 @@ async fn map_explore_and_folders_read_the_library() {
     assert_eq!(status, 401, "{missing}");
     assert_eq!(missing["message"], "Authentication required");
 
-    let (status, body) = call(&app, json_request("GET", "/api/map/markers", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/map/markers", Some(&cookie), None),
+    )
+    .await;
     let markers: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{markers}");
     assert_eq!(markers.as_array().unwrap().len(), 5);
@@ -139,20 +164,33 @@ async fn map_explore_and_folders_read_the_library() {
 
     let (status, body) = call(
         &app,
-        json_request("GET", "/api/map/markers?fileCreatedBefore=2010-01-01T00:00:00.000Z", Some(&cookie), None),
+        json_request(
+            "GET",
+            "/api/map/markers?fileCreatedBefore=2010-01-01T00:00:00.000Z",
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let early: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{early}");
     assert_eq!(early.as_array().unwrap().len(), 0);
 
-    let (status, body) = call(&app, json_request("GET", "/api/search/cities", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/search/cities", Some(&cookie), None),
+    )
+    .await;
     let cities: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{cities}");
     assert_eq!(cities.as_array().unwrap().len(), 1);
     assert_eq!(cities[0]["exifInfo"]["city"], "Paris");
 
-    let (status, body) = call(&app, json_request("GET", "/api/search/explore", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/search/explore", Some(&cookie), None),
+    )
+    .await;
     let explore: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{explore}");
     assert_eq!(explore[0]["fieldName"], "exifInfo.city");
@@ -172,26 +210,44 @@ async fn map_explore_and_folders_read_the_library() {
     )
     .await;
     assert_eq!(status, 200);
-    let (status, body) = call(&app, json_request("GET", "/api/map/markers", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/map/markers", Some(&cookie), None),
+    )
+    .await;
     let timeline: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{timeline}");
     assert_eq!(timeline.as_array().unwrap().len(), 4);
     let (status, body) = call(
         &app,
-        json_request("GET", "/api/map/markers?isArchived=true", Some(&cookie), None),
+        json_request(
+            "GET",
+            "/api/map/markers?isArchived=true",
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let archived: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{archived}");
     assert_eq!(archived.as_array().unwrap().len(), 5);
-    let (status, body) = call(&app, json_request("GET", "/api/search/explore", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/search/explore", Some(&cookie), None),
+    )
+    .await;
     let fewer: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{fewer}");
     assert_eq!(fewer[0]["items"].as_array().unwrap().len(), 0);
 
     let (status, body) = call(
         &app,
-        json_request("POST", "/api/search/large-assets", Some(&cookie), Some(r#"{"minFileSize":0}"#)),
+        json_request(
+            "POST",
+            "/api/search/large-assets",
+            Some(&cookie),
+            Some(r#"{"minFileSize":0}"#),
+        ),
     )
     .await;
     let large: Value = serde_json::from_slice(&body).unwrap();
@@ -224,13 +280,22 @@ async fn map_explore_and_folders_read_the_library() {
     assert_eq!(status, 401, "{locked}");
     assert_eq!(locked["message"], "Elevated permission is required");
 
-    let (status, body) = call(&app, json_request("GET", "/api/view/folder/unique-paths", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/view/folder/unique-paths", Some(&cookie), None),
+    )
+    .await;
     let paths: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 200, "{paths}");
     let path = paths[0].as_str().unwrap();
     let (status, body) = call(
         &app,
-        json_request("GET", &format!("/api/view/folder?path={path}"), Some(&cookie), None),
+        json_request(
+            "GET",
+            &format!("/api/view/folder?path={path}"),
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let folder: Value = serde_json::from_slice(&body).unwrap();
@@ -239,7 +304,12 @@ async fn map_explore_and_folders_read_the_library() {
 
     let (status, body) = call(
         &app,
-        json_request("GET", "/api/search/suggestions?type=city&includeNull=true", Some(&cookie), None),
+        json_request(
+            "GET",
+            "/api/search/suggestions?type=city&includeNull=true",
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let suggestions: Value = serde_json::from_slice(&body).unwrap();
@@ -247,7 +317,11 @@ async fn map_explore_and_folders_read_the_library() {
     assert_eq!(suggestions[0], "Paris");
     assert!(suggestions[suggestions.as_array().unwrap().len() - 1].is_null());
 
-    let (status, body) = call(&app, json_request("GET", "/api/search/places", Some(&cookie), None)).await;
+    let (status, body) = call(
+        &app,
+        json_request("GET", "/api/search/places", Some(&cookie), None),
+    )
+    .await;
     let places: Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(status, 400, "{places}");
     assert_eq!(places["message"], "Validation failed");
@@ -260,7 +334,12 @@ async fn map_explore_and_folders_read_the_library() {
     .unwrap();
     let (status, body) = call(
         &app,
-        json_request("GET", "/api/search/places?name=lutecia", Some(&cookie), None),
+        json_request(
+            "GET",
+            "/api/search/places?name=lutecia",
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let found: Value = serde_json::from_slice(&body).unwrap();
@@ -274,7 +353,10 @@ async fn map_explore_and_folders_read_the_library() {
             "POST",
             "/api/shared-links",
             Some(&cookie),
-            Some(&format!(r#"{{"type":"INDIVIDUAL","assetIds":["{}"]}}"#, ids[1])),
+            Some(&format!(
+                r#"{{"type":"INDIVIDUAL","assetIds":["{}"]}}"#,
+                ids[1]
+            )),
         ),
     )
     .await;

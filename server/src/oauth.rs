@@ -1185,10 +1185,9 @@ fn role_is_admin(profile: &Value, key: &str) -> Option<bool> {
     let mut roles = Vec::new();
     if let Some(list) = value.as_array() {
         roles.extend(list.iter().filter_map(Value::as_str));
-    } else if let Some(text) = value.as_str() {
-        roles.push(text);
     } else {
-        return None;
+        let text = value.as_str()?;
+        roles.push(text);
     }
     if roles.contains(&"admin") {
         Some(true)
@@ -1215,10 +1214,9 @@ fn quota_bytes(profile: &Value, key: &str) -> Option<Option<i64>> {
         number as f64
     } else if let Some(number) = raw.as_f64() {
         number
-    } else if let Some(text) = raw.as_str() {
-        text.parse::<f64>().ok()?
     } else {
-        return None;
+        let text = raw.as_str()?;
+        text.parse::<f64>().ok()?
     };
     if !number.is_finite() || (number != -1.0 && number < 0.0) {
         return None;

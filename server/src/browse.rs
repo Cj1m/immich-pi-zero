@@ -57,7 +57,11 @@ struct PathRow {
 }
 
 impl App {
-    pub(crate) async fn library_markers(&self, user_id: &str, query: &MarkerQuery) -> Result<Value, BrowseError> {
+    pub(crate) async fn library_markers(
+        &self,
+        user_id: &str,
+        query: &MarkerQuery,
+    ) -> Result<Value, BrowseError> {
         let rows: Vec<MarkerRow> = sqlx::query_as(
             "SELECT asset.id AS id, asset_exif.latitude AS latitude, asset_exif.longitude AS longitude,
                     asset_exif.city AS city, asset_exif.state AS state, asset_exif.country AS country
@@ -222,7 +226,11 @@ impl App {
         ))
     }
 
-    pub(crate) async fn large_assets(&self, user_id: &str, body: &Value) -> Result<Value, BrowseError> {
+    pub(crate) async fn large_assets(
+        &self,
+        user_id: &str,
+        body: &Value,
+    ) -> Result<Value, BrowseError> {
         let min_size = match body.get("minFileSize") {
             None => 0,
             Some(value) => integer(value, 0, i64::MAX)?,
@@ -235,7 +243,10 @@ impl App {
             None | Some(Value::Null) => None,
             Some(Value::String(value)) => Some(value.as_str()),
             Some(_) => {
-                return Err(BrowseError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+                return Err(BrowseError::Status(
+                    StatusCode::BAD_REQUEST,
+                    "Validation failed",
+                ));
             }
         };
         if visibility == Some("locked") {
@@ -250,7 +261,10 @@ impl App {
             Some("archive") => "AND asset.visibility = 'archive'",
             Some("hidden") => "AND asset.visibility = 'hidden'",
             Some(_) => {
-                return Err(BrowseError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+                return Err(BrowseError::Status(
+                    StatusCode::BAD_REQUEST,
+                    "Validation failed",
+                ));
             }
         };
         let ids: Vec<String> = sqlx::query_scalar(&format!(
@@ -280,7 +294,11 @@ impl App {
         Ok(Value::Array(paths.into_iter().map(Value::String).collect()))
     }
 
-    pub(crate) async fn folder_assets(&self, user_id: &str, path: &str) -> Result<Value, BrowseError> {
+    pub(crate) async fn folder_assets(
+        &self,
+        user_id: &str,
+        path: &str,
+    ) -> Result<Value, BrowseError> {
         let wanted = path.trim_end_matches('/');
         let mut rows = self.folder_rows(user_id).await?;
         rows.retain(|row| directory(&row.original_path) == wanted);
@@ -306,7 +324,12 @@ impl App {
             "camera-make" => "make",
             "camera-model" => "model",
             "camera-lens-model" => "lensModel",
-            _ => return Err(BrowseError::Status(StatusCode::BAD_REQUEST, "Validation failed")),
+            _ => {
+                return Err(BrowseError::Status(
+                    StatusCode::BAD_REQUEST,
+                    "Validation failed",
+                ))
+            }
         };
         let mut values: Vec<String> = sqlx::query_scalar(&format!(
             "SELECT DISTINCT asset_exif.{column}
@@ -364,10 +387,16 @@ fn directory(path: &str) -> &str {
 
 fn integer(value: &Value, min: i64, max: i64) -> Result<i64, BrowseError> {
     let Some(number) = value.as_i64() else {
-        return Err(BrowseError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+        return Err(BrowseError::Status(
+            StatusCode::BAD_REQUEST,
+            "Validation failed",
+        ));
     };
     if number < min || number > max {
-        return Err(BrowseError::Status(StatusCode::BAD_REQUEST, "Validation failed"));
+        return Err(BrowseError::Status(
+            StatusCode::BAD_REQUEST,
+            "Validation failed",
+        ));
     }
     Ok(number)
 }

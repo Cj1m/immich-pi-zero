@@ -881,12 +881,12 @@ fn chunk_span(opened: &crate::seal::Opened, start: u64, end: u64) -> Result<Chun
     let chunk = u64::from(opened.chunk_size);
     let first = start / chunk;
     let last = end / chunk;
-    let cipher_start = crate::seal::chunk_offset(opened.chunk_size, first)
-        .map_err(|error| StoreError(error.0))?;
+    let cipher_start =
+        crate::seal::chunk_offset(opened.chunk_size, first).map_err(|error| StoreError(error.0))?;
     let last_plain = crate::seal::chunk_plain_len(opened.plain_len, opened.chunk_size, last)
         .map_err(|error| StoreError(error.0))?;
-    let last_offset = crate::seal::chunk_offset(opened.chunk_size, last)
-        .map_err(|error| StoreError(error.0))?;
+    let last_offset =
+        crate::seal::chunk_offset(opened.chunk_size, last).map_err(|error| StoreError(error.0))?;
     let cipher_end = last_offset + last_plain + 16 - 1;
     Ok(ChunkSpan {
         first,
@@ -1075,9 +1075,7 @@ mod tests {
         std::fs::write(&src, plain).unwrap();
         key.seal_file_chunked(&src, &dst, chunk).unwrap();
         let sealed = std::fs::read(&dst).unwrap();
-        let opened = key
-            .open_header(&sealed[..crate::seal::HEADER_LEN])
-            .unwrap();
+        let opened = key.open_header(&sealed[..crate::seal::HEADER_LEN]).unwrap();
         let body = &sealed[crate::seal::HEADER_LEN..];
         let wire = chunk as usize + 16;
         let wires = body.chunks(wire).map(|chunk| chunk.to_vec()).collect();

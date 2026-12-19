@@ -334,11 +334,7 @@ async fn get_asset(
     }
 }
 
-async fn asset_edits(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    request: Request,
-) -> Response {
+async fn asset_edits(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
     let headers = request.headers().clone();
     let query = request.uri().query().unwrap_or("");
     let caller = match signed_in(&app, &headers, query).await {
@@ -366,11 +362,7 @@ async fn replace_edits(
     }
 }
 
-async fn clear_edits(
-    State(app): State<App>,
-    Path(id): Path<String>,
-    request: Request,
-) -> Response {
+async fn clear_edits(State(app): State<App>, Path(id): Path<String>, request: Request) -> Response {
     let headers = request.headers().clone();
     let query = request.uri().query().unwrap_or("");
     let caller = match signed_in(&app, &headers, query).await {

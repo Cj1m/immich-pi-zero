@@ -619,7 +619,10 @@ impl App {
         ))
     }
 
-    async fn timeline_scope(&self, request: &TimelineRequest<'_>) -> Result<TimelineScope, ApiError> {
+    async fn timeline_scope(
+        &self,
+        request: &TimelineRequest<'_>,
+    ) -> Result<TimelineScope, ApiError> {
         if request.order != "asc" && request.order != "desc" {
             return Err(validation());
         }
@@ -662,9 +665,13 @@ impl App {
                 ));
             }
         }
-        let default_or_archive = request.visibility.is_none() || request.visibility == Some("archive");
+        let default_or_archive =
+            request.visibility.is_none() || request.visibility == Some("archive");
         if request.with_partners
-            && (request.visibility == Some("locked") || default_or_archive || request.is_favorite.is_some() || request.is_trashed)
+            && (request.visibility == Some("locked")
+                || default_or_archive
+                || request.is_favorite.is_some()
+                || request.is_trashed)
         {
             return Err(ApiError::text(
                 StatusCode::BAD_REQUEST,
@@ -684,7 +691,8 @@ impl App {
         let mut owners = Vec::new();
         let mut shared_album_user = None;
         let signed_in = request.grant.is_none();
-        let filter_owners = signed_in && (request.album_id.is_none() || request.requested_user.is_some());
+        let filter_owners =
+            signed_in && (request.album_id.is_none() || request.requested_user.is_some());
         if filter_owners {
             let target = request.requested_user.unwrap_or(request.user_id);
             if target != request.user_id {
@@ -752,7 +760,11 @@ impl App {
         Ok(found.is_some())
     }
 
-    async fn partner_owner_ids(&self, user_id: &str, require_timeline: bool) -> Result<Vec<String>, DbError> {
+    async fn partner_owner_ids(
+        &self,
+        user_id: &str,
+        require_timeline: bool,
+    ) -> Result<Vec<String>, DbError> {
         let rows: Vec<String> = sqlx::query_scalar(
             "SELECT partner.sharedById FROM partner
              JOIN user ON user.id = partner.sharedById

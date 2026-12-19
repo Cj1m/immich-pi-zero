@@ -280,9 +280,10 @@ impl App {
         let thumb_id = asset_id.clone();
         let source = original.clone();
         let kind = asset_type.to_string();
-        let mut thumbs_job = tokio::spawn(async move {
-            generate_thumbs(&data_dir, &thumb_id, &source, &kind).await
-        });
+        let mut thumbs_job =
+            tokio::spawn(
+                async move { generate_thumbs(&data_dir, &thumb_id, &source, &kind).await },
+            );
         let ready = tokio::select! {
             biased;
             result = &mut thumbs_job => match result {
@@ -482,13 +483,7 @@ impl App {
                     continue;
                 }
             }
-            if self
-                .asset_by_id(&asset_id)
-                .await
-                .ok()
-                .flatten()
-                .is_none()
-            {
+            if self.asset_by_id(&asset_id).await.ok().flatten().is_none() {
                 let _ = self.store().delete(&record.original_path).await;
                 let _ = self
                     .store()
@@ -659,7 +654,11 @@ impl App {
     }
 
     /// `Ok` is the owner id. `Err(false)` means the row is missing. `Err(true)` means no read access.
-    pub(crate) async fn asset_gate(&self, caller: &str, asset_id: &str) -> Result<std::result::Result<String, bool>, DbError> {
+    pub(crate) async fn asset_gate(
+        &self,
+        caller: &str,
+        asset_id: &str,
+    ) -> Result<std::result::Result<String, bool>, DbError> {
         let exists: Option<String> = sqlx::query_scalar("SELECT id FROM asset WHERE id = ?")
             .bind(asset_id)
             .fetch_optional(self.pool())
@@ -1043,8 +1042,13 @@ impl App {
         let Some(source) = self.plain_original(&record.original_path).await? else {
             return Ok(None);
         };
-        let (thumbs, _) =
-            generate_thumbs(self.data_dir(), &record.id, source.path(), &record.asset_type).await;
+        let (thumbs, _) = generate_thumbs(
+            self.data_dir(),
+            &record.id,
+            source.path(),
+            &record.asset_type,
+        )
+        .await;
         drop(source);
         if let Some(thumbs) = &thumbs {
             self.store_thumb_rows(&record.id, thumbs).await?;

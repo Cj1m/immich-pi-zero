@@ -180,7 +180,7 @@ fn decode_signature(value: &str) -> Option<Vec<u8>> {
             other => standard.push(other),
         }
     }
-    while standard.len() % 4 != 0 {
+    while !standard.len().is_multiple_of(4) {
         standard.push('=');
     }
     base64::engine::general_purpose::STANDARD

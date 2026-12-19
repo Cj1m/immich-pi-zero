@@ -136,7 +136,10 @@ async fn logout(State(app): State<App>, request: Request) -> Response {
     if let Err(error) = app.logout(&session.session_id).await {
         return db_error(error);
     }
-    let redirect = match app.oauth_logout_redirect(&auth_type, bearer.as_deref()).await {
+    let redirect = match app
+        .oauth_logout_redirect(&auth_type, bearer.as_deref())
+        .await
+    {
         Ok(redirect) => redirect,
         Err(error) => return crate::http_oauth::oauth_error(error),
     };

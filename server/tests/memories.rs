@@ -32,7 +32,13 @@ async fn call(app: &App, request: Request<Body>) -> (http::StatusCode, Vec<u8>) 
         .await
         .unwrap();
     let status = response.status();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (status, bytes)
 }
 
@@ -69,13 +75,21 @@ fn upload(cookie: &str, filename: &str, bytes: &[u8], created: &str) -> Request<
     Request::builder()
         .method("POST")
         .uri("/api/assets")
-        .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+        .header(
+            "content-type",
+            format!("multipart/form-data; boundary={boundary}"),
+        )
         .header("cookie", cookie)
         .body(Body::from(body))
         .unwrap()
 }
 
-fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&str>) -> Request<Body> {
+fn json_request(
+    method: &str,
+    path: &str,
+    cookie: Option<&str>,
+    body: Option<&str>,
+) -> Request<Body> {
     let mut builder = Request::builder().method(method).uri(path);
     if let Some(cookie) = cookie {
         builder = builder.header("cookie", cookie);
@@ -83,7 +97,9 @@ fn json_request(method: &str, path: &str, cookie: Option<&str>, body: Option<&st
     if body.is_some() {
         builder = builder.header("content-type", "application/json");
     }
-    builder.body(Body::from(body.unwrap_or("").to_string())).unwrap()
+    builder
+        .body(Body::from(body.unwrap_or("").to_string()))
+        .unwrap()
 }
 
 #[tokio::test]
@@ -154,7 +170,12 @@ async fn nightly_memories_sync_and_the_web_list() {
 
     let (status, body) = call(
         &app,
-        json_request("GET", "/api/memories?for=2024-05-04&size=250&order=desc", Some(&cookie), None),
+        json_request(
+            "GET",
+            "/api/memories?for=2024-05-04&size=250&order=desc",
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let listed: Value = serde_json::from_slice(&body).unwrap();
@@ -174,7 +195,12 @@ async fn nightly_memories_sync_and_the_web_list() {
 
     let (status, body) = call(
         &app,
-        json_request("GET", "/api/memories/statistics?for=2024-05-04", Some(&cookie), None),
+        json_request(
+            "GET",
+            "/api/memories/statistics?for=2024-05-04",
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     let stats: Value = serde_json::from_slice(&body).unwrap();
@@ -183,7 +209,12 @@ async fn nightly_memories_sync_and_the_web_list() {
 
     let (status, body) = call(
         &app,
-        json_request("PUT", &format!("/api/memories/{newer_memory}"), Some(&cookie), Some("{}")),
+        json_request(
+            "PUT",
+            &format!("/api/memories/{newer_memory}"),
+            Some(&cookie),
+            Some("{}"),
+        ),
     )
     .await;
     let empty: Value = serde_json::from_slice(&body).unwrap();
@@ -220,15 +251,22 @@ async fn nightly_memories_sync_and_the_web_list() {
 
     let (status, body) = call(
         &app,
-        json_request("POST", "/api/sync/stream", Some(&cookie), Some(
-            r#"{"types":["MemoriesV2","MemoryToAssetsV2"]}"#,
-        )),
+        json_request(
+            "POST",
+            "/api/sync/stream",
+            Some(&cookie),
+            Some(r#"{"types":["MemoriesV2","MemoryToAssetsV2"]}"#),
+        ),
     )
     .await;
     assert_eq!(status, 200);
     let lines = sync_lines(&body);
-    assert!(lines.iter().any(|line| line["type"] == "MemoryV2" && line["data"]["id"] == newer_memory && line["data"]["isSaved"] == true));
-    assert!(lines.iter().any(|line| line["type"] == "MemoryToAssetV2" && line["data"]["memoryId"] == older_memory && line["data"]["assetId"] == older_id));
+    assert!(lines.iter().any(|line| line["type"] == "MemoryV2"
+        && line["data"]["id"] == newer_memory
+        && line["data"]["isSaved"] == true));
+    assert!(lines.iter().any(|line| line["type"] == "MemoryToAssetV2"
+        && line["data"]["memoryId"] == older_memory
+        && line["data"]["assetId"] == older_id));
 
     let (status, link_body) = call(
         &app,
@@ -236,7 +274,9 @@ async fn nightly_memories_sync_and_the_web_list() {
             "POST",
             "/api/shared-links",
             Some(&cookie),
-            Some(&format!(r#"{{"type":"INDIVIDUAL","assetIds":["{newer_id}"]}}"#)),
+            Some(&format!(
+                r#"{{"type":"INDIVIDUAL","assetIds":["{newer_id}"]}}"#
+            )),
         ),
     )
     .await;
@@ -264,7 +304,9 @@ async fn nightly_memories_sync_and_the_web_list() {
             "DELETE",
             &format!("/api/memories/{older_memory}/assets"),
             Some(&cookie),
-            Some(&format!(r#"{{"ids":["{older_id}","00000000-0000-4000-8000-000000000001"]}}"#)),
+            Some(&format!(
+                r#"{{"ids":["{older_id}","00000000-0000-4000-8000-000000000001"]}}"#
+            )),
         ),
     )
     .await;
@@ -279,7 +321,9 @@ async fn nightly_memories_sync_and_the_web_list() {
         .execute(app.pool())
         .await
         .unwrap();
-    app.cleanup_memories("2024-06-04T00:00:00.000Z").await.expect("cleanup");
+    app.cleanup_memories("2024-06-04T00:00:00.000Z")
+        .await
+        .expect("cleanup");
     let still_saved: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM memory WHERE id = ?")
         .bind(&newer_memory)
         .fetch_one(app.pool())
@@ -295,7 +339,12 @@ async fn nightly_memories_sync_and_the_web_list() {
 
     let (status, body) = call(
         &app,
-        json_request("DELETE", &format!("/api/memories/{newer_memory}"), Some(&cookie), None),
+        json_request(
+            "DELETE",
+            &format!("/api/memories/{newer_memory}"),
+            Some(&cookie),
+            None,
+        ),
     )
     .await;
     assert_eq!(status, 204, "{}", String::from_utf8_lossy(&body));
@@ -322,8 +371,15 @@ async fn nightly_memories_sync_and_the_web_list() {
     .await;
     assert_eq!(status, 200);
     let lines = sync_lines(&body);
-    assert!(lines.iter().any(|line| line["type"] == "MemoryDeleteV1" && line["data"]["memoryId"] == newer_memory));
-    assert!(lines.iter().any(|line| line["type"] == "MemoryToAssetDeleteV1" && line["data"]["assetId"] == older_id));
+    assert!(lines
+        .iter()
+        .any(|line| line["type"] == "MemoryDeleteV1" && line["data"]["memoryId"] == newer_memory));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line["type"] == "MemoryToAssetDeleteV1"
+                && line["data"]["assetId"] == older_id)
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
