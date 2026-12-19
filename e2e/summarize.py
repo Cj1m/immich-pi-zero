@@ -39,7 +39,7 @@ def vitest_tests(report: dict[str, Any], suite: str) -> list[dict[str, str]]:
                     "status": "passed" if status == "passed" else "failed",
                 }
             )
-    return tests
+    return uniquify(tests)
 
 
 def playwright_tests(report: dict[str, Any], suite: str) -> list[dict[str, str]]:
@@ -64,7 +64,31 @@ def playwright_tests(report: dict[str, Any], suite: str) -> list[dict[str, str]]
 
     for suite_node in report.get("suites", []):
         walk(suite_node, [suite_node.get("title", "")] if suite_node.get("title") else [], suite_node.get("file", ""))
-    return tests
+    return uniquify(tests)
+
+
+def uniquify(tests: list[dict[str, str]]) -> list[dict[str, str]]:
+    """Give repeated parameterized titles a stable case index.
+
+    Vitest reports every `it.each` row under the same title when the title does
+    not interpolate the case. Collapsing those rows hid a passing PNG upload
+    behind a failing RAW upload, and the baseline flipped with whichever case
+    happened to be last.
+    """
+    counts: dict[str, int] = {}
+    for item in tests:
+        counts[item["id"]] = counts.get(item["id"], 0) + 1
+    seen: dict[str, int] = {}
+    unique: list[dict[str, str]] = []
+    for item in tests:
+        test_id = item["id"]
+        if counts[test_id] > 1:
+            seen[test_id] = seen.get(test_id, 0) + 1
+            item = dict(item)
+            item["id"] = f"{test_id} [{seen[test_id]}]"
+            item["title"] = f"{item['title']} [{seen[test_id]}]"
+        unique.append(item)
+    return unique
 
 
 def markdown_table(rows: list[tuple[str, ...]], headers: tuple[str, ...]) -> str:

@@ -453,7 +453,7 @@ async fn upload_syncs_and_albums_keep_the_asset_after_delete() {
     assert_eq!(info["description"], "A cat");
     assert_eq!(info["orientation"], "6");
     assert_eq!(info["rating"], 4);
-    assert_eq!(info["dateTimeOriginal"], "2020-05-04T01:02:01.000Z");
+    assert_eq!(info["dateTimeOriginal"], "2020-05-04T01:02:01+00:00");
     assert_eq!(info["timeZone"], "+02:00");
     assert_eq!(info["iso"], 200);
     assert_eq!(info["exposureTime"], "1/125");
@@ -588,6 +588,64 @@ async fn bulk_cloud_id_metadata_updates_and_syncs() {
     assert_eq!(metadata["data"]["assetId"], id);
     assert_eq!(metadata["data"]["key"], "mobile-app");
     assert_eq!(metadata["data"]["value"]["iCloudId"], "cloud-id-123");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn undecoded_stills_keep_image_type_and_header_size() {
+    let dir = std::env::temp_dir().join(format!("immich-formats-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let (app, cookie) = session(&dir).await;
+    let created = "2020-05-04T03:02:01.000Z";
+
+    let mut avif = b"\x00\x00\x00\x1cftypavif\x00\x00\x00\x00avifmif1miaf".to_vec();
+    avif.extend_from_slice(b"ispe");
+    avif.extend_from_slice(&0u32.to_be_bytes());
+    avif.extend_from_slice(&1617u32.to_be_bytes());
+    avif.extend_from_slice(&1080u32.to_be_bytes());
+    let (status, body, _) = call(&app, upload_request(&cookie, "still.avif", &avif, created)).await;
+    let uploaded: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 201, "{uploaded}");
+    let id = uploaded["id"].as_str().unwrap();
+    let (status, body, _) = call(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/assets/{id}"))
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let asset: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 200, "{asset}");
+    assert_eq!(asset["type"], "IMAGE");
+    assert_eq!(asset["originalMimeType"], "image/avif");
+    assert_eq!(asset["exifInfo"]["exifImageWidth"], 1617);
+    assert_eq!(asset["exifInfo"]["exifImageHeight"], 1080);
+
+    let jxl = [0xff, 0x0a, 0x7f, 0x00];
+    let (status, body, _) = call(&app, upload_request(&cookie, "still.jxl", &jxl, created)).await;
+    let uploaded: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 201, "{uploaded}");
+    let id = uploaded["id"].as_str().unwrap();
+    let (status, body, _) = call(
+        &app,
+        Request::builder()
+            .method("GET")
+            .uri(format!("/api/assets/{id}"))
+            .header("cookie", &cookie)
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let asset: Value = serde_json::from_slice(&body).unwrap();
+    assert_eq!(status, 200, "{asset}");
+    assert_eq!(asset["type"], "IMAGE");
+    assert_eq!(asset["originalMimeType"], "image/jxl");
+    assert_eq!(asset["exifInfo"]["exifImageWidth"], 256);
+    assert_eq!(asset["exifInfo"]["exifImageHeight"], 256);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

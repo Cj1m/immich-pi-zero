@@ -8,9 +8,6 @@ use crate::db::{new_id, new_update_id, now_iso, App, DbError};
 use crate::exif_meta::{self, ExifMeta};
 use crate::thumbs::{self, ThumbFiles};
 
-/// How long an upload will wait for a poster before answering the phone.
-const POSTER_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
-
 const ASSET_SQL: &str = "SELECT
     asset.id AS id,
     asset.ownerId AS owner_id,
@@ -139,14 +136,40 @@ pub fn classify_filename(filename: &str) -> (&'static str, &'static str) {
         .unwrap_or("")
         .to_ascii_lowercase();
     match extension.as_str() {
-        "jpg" | "jpeg" => ("IMAGE", "image/jpeg"),
+        "jpg" | "jpeg" | "jfif" | "jpe" | "insp" | "mpo" => ("IMAGE", "image/jpeg"),
         "png" => ("IMAGE", "image/png"),
         "gif" => ("IMAGE", "image/gif"),
         "webp" => ("IMAGE", "image/webp"),
+        "bmp" => ("IMAGE", "image/bmp"),
+        "avif" => ("IMAGE", "image/avif"),
+        "jxl" => ("IMAGE", "image/jxl"),
         "heic" => ("IMAGE", "image/heic"),
-        "heif" => ("IMAGE", "image/heif"),
+        "heif" | "hif" => ("IMAGE", "image/heif"),
         "dng" => ("IMAGE", "image/dng"),
         "tif" | "tiff" => ("IMAGE", "image/tiff"),
+        "nef" | "nrw" => ("IMAGE", "image/nef"),
+        "arw" | "sr2" | "srf" => ("IMAGE", "image/arw"),
+        "cr2" => ("IMAGE", "image/cr2"),
+        "cr3" => ("IMAGE", "image/cr3"),
+        "raf" => ("IMAGE", "image/raf"),
+        "rw2" => ("IMAGE", "image/rw2"),
+        "orf" | "ori" => ("IMAGE", "image/orf"),
+        "pef" => ("IMAGE", "image/pef"),
+        "srw" => ("IMAGE", "image/srw"),
+        "raw" => ("IMAGE", "image/raw"),
+        "rwl" => ("IMAGE", "image/rwl"),
+        "3fr" => ("IMAGE", "image/3fr"),
+        "fff" => ("IMAGE", "image/fff"),
+        "erf" => ("IMAGE", "image/erf"),
+        "kdc" | "dcr" | "k25" => ("IMAGE", "image/kdc"),
+        "mrw" => ("IMAGE", "image/mrw"),
+        "x3f" => ("IMAGE", "image/x3f"),
+        "iiq" | "cap" => ("IMAGE", "image/iiq"),
+        "ari" => ("IMAGE", "image/ari"),
+        "crw" => ("IMAGE", "image/crw"),
+        "psd" => ("IMAGE", "image/vnd.adobe.photoshop"),
+        "jp2" => ("IMAGE", "image/jp2"),
+        "svg" => ("IMAGE", "image/svg"),
         "mp4" | "m4v" => ("VIDEO", "video/mp4"),
         "mov" => ("VIDEO", "video/quicktime"),
         "mkv" => ("VIDEO", "video/x-matroska"),
@@ -280,20 +303,9 @@ impl App {
         let thumb_id = asset_id.clone();
         let source = original.clone();
         let kind = asset_type.to_string();
-        let mut thumbs_job =
-            tokio::spawn(
-                async move { generate_thumbs(&data_dir, &thumb_id, &source, &kind).await },
-            );
-        let ready = tokio::select! {
-            biased;
-            result = &mut thumbs_job => match result {
-                Ok(pair) => Some(pair),
-                Err(_) => Some((None, ExifMeta::default())),
-            },
-            _ = tokio::time::sleep(POSTER_WAIT) => None,
-        };
-        let pending_thumbs = ready.is_none();
-        let (thumbs, exif) = ready.unwrap_or_else(|| (None, ExifMeta::default()));
+        // Metadata has to be on the asset before the upload response. A timeout
+        // here used to commit an empty EXIF row and fill thumbs in later.
+        let (thumbs, exif) = generate_thumbs(&data_dir, &thumb_id, &source, &kind).await;
         let sidecar_key = file.sidecar_temp.as_ref().map(|_| format!("{key}.xmp"));
         if let Err(error) = self
             .commit_original(
@@ -321,24 +333,9 @@ impl App {
 
         let app = self.clone();
         let background_id = asset_id.clone();
-        let asset_type = asset_type.to_string();
-        let visibility = file.visibility.clone();
-        if pending_thumbs {
-            tokio::spawn(async move {
-                if let Ok((late, _)) = thumbs_job.await {
-                    if let Some(late) = late.as_ref() {
-                        store_late_thumbs(&app, &background_id, &asset_type, &visibility, late)
-                            .await;
-                    }
-                }
-                app.finish_spooled_upload(background_id).await;
-            });
-        } else {
-            drop(thumbs_job);
-            tokio::spawn(async move {
-                app.finish_spooled_upload(background_id).await;
-            });
-        }
+        tokio::spawn(async move {
+            app.finish_spooled_upload(background_id).await;
+        });
         Ok(IngestResult::Created(asset_id))
     }
 
@@ -1568,7 +1565,10 @@ impl App {
             let Some(date) = body["dateTimeOriginal"].as_str() else {
                 return Err(DbError::Validation);
             };
-            record.date_time_original = Some(date.to_string());
+            let Some(normalized) = normalize_datetime(date) else {
+                return Err(DbError::Validation);
+            };
+            record.date_time_original = Some(normalized);
             lock_keys.push("dateTimeOriginal");
             if let Some(zone) = offset_of(date) {
                 record.time_zone = Some(zone);
@@ -1585,7 +1585,7 @@ impl App {
                         .map_err(|_| DbError::Validation)?;
                     let shifted = parsed + chrono::Duration::minutes(minutes);
                     record.date_time_original =
-                        Some(shifted.to_rfc3339_opts(chrono::SecondsFormat::Millis, true));
+                        Some(exif_meta::format_api_datetime(&shifted.to_rfc3339()));
                 }
                 lock_keys.push("dateTimeOriginal");
                 lock_keys.push("timeZone");
@@ -1828,8 +1828,8 @@ async fn insert_asset(
     sidecar_key: Option<&str>,
     thumbs: Option<&ThumbFiles>,
 ) -> Result<(), DbError> {
-    let created_at = exif
-        .date_time_original
+    let created_owned = exif.date_time_original.as_deref().map(zulu_datetime);
+    let created_at = created_owned
         .as_deref()
         .unwrap_or(file.file_created_at.as_str());
     let local_at = exif
@@ -1980,30 +1980,6 @@ fn image_dimensions(
         None => (raw_width, raw_height),
     };
     (width, height, raw_width, raw_height)
-}
-
-async fn store_late_thumbs(
-    app: &App,
-    asset_id: &str,
-    asset_type: &str,
-    visibility: &str,
-    thumbs: &ThumbFiles,
-) {
-    if app.store_thumb_rows(asset_id, thumbs).await.is_err() {
-        return;
-    }
-    if asset_type == "IMAGE" && visibility != "hidden" {
-        let preview = app
-            .data_dir()
-            .join("thumbs")
-            .join(asset_id)
-            .join("preview.jpg");
-        if let Err(error) = crate::ml::encode_asset_clip(app, asset_id, &preview).await {
-            eprintln!("clip encode: {error}");
-        } else if let Err(error) = app.detect_duplicates(asset_id, false).await {
-            eprintln!("duplicate detection: {error:?}");
-        }
-    }
 }
 
 async fn generate_thumbs(
@@ -2167,7 +2143,7 @@ fn exif_json(record: &AssetRecord) -> Value {
         "exifImageHeight": record.exif_height.or(record.height),
         "fileSizeInByte": record.file_size,
         "orientation": record.orientation,
-        "dateTimeOriginal": record.date_time_original,
+        "dateTimeOriginal": record.date_time_original.as_deref().map(exif_meta::format_api_datetime),
         "modifyDate": record.modify_date,
         "timeZone": record.time_zone,
         "lensModel": record.lens_model,
@@ -2219,7 +2195,7 @@ pub(crate) fn sync_exif_json(record: &AssetRecord) -> Value {
         "exifImageHeight": record.exif_height.or(record.height),
         "fileSizeInByte": record.file_size,
         "orientation": record.orientation,
-        "dateTimeOriginal": record.date_time_original,
+        "dateTimeOriginal": record.date_time_original.as_deref().map(exif_meta::format_api_datetime),
         "modifyDate": record.modify_date,
         "timeZone": record.time_zone,
         "latitude": record.latitude,
@@ -2257,14 +2233,34 @@ fn string_list(value: Option<&Value>) -> Result<Vec<String>, DbError> {
 }
 
 fn offset_of(value: &str) -> Option<String> {
-    if value.ends_with('Z') {
+    if value.ends_with('Z') || value.ends_with("+00:00") {
         return Some("UTC".to_string());
     }
     let tail = value.get(value.len().saturating_sub(6)..)?;
     if (tail.starts_with('+') || tail.starts_with('-')) && tail.as_bytes().get(3) == Some(&b':') {
-        return Some(tail.to_string());
+        let hours: i32 = tail[1..3].parse().ok()?;
+        let minutes: i32 = tail[4..6].parse().ok()?;
+        let sign = if tail.starts_with('-') { '-' } else { '+' };
+        if minutes == 0 {
+            return Some(format!("UTC{sign}{hours}"));
+        }
+        return Some(format!("UTC{sign}{hours}:{minutes:02}"));
     }
     None
+}
+
+fn normalize_datetime(value: &str) -> Option<String> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(value).ok()?;
+    Some(exif_meta::format_api_datetime(&parsed.to_rfc3339()))
+}
+
+fn zulu_datetime(value: &str) -> String {
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(value) else {
+        return value.to_string();
+    };
+    parsed
+        .with_timezone(&chrono::Utc)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
 fn json_f64(value: Option<&Value>) -> Option<f64> {

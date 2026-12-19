@@ -605,7 +605,10 @@ impl App {
             "make": record.make,
             "model": record.model,
             "orientation": record.orientation,
-            "dateTimeOriginal": record.date_time_original,
+            "dateTimeOriginal": record
+                .date_time_original
+                .as_deref()
+                .map(crate::exif_meta::format_api_datetime),
             "modifyDate": record.modify_date,
             "exifImageWidth": record.exif_width.or(record.width),
             "exifImageHeight": record.exif_height.or(record.height),
